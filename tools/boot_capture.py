@@ -1,0 +1,495 @@
+#!/usr/bin/env python3
+"""Boot the psp2 machine and collect everything a run produces.
+
+Example: python3 tools/boot_capture.py --attempts 5 --seconds 45 -- -accel tcg,thread=single
+Each run retains its command, UART, stderr, two register snapshots, and memory.
+Line counts are observations, not success criteria. No firmware is changed.
+"""
+
+import argparse
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import tempfile
+import time
+
+from capture_logs import CaptureLogs
+
+# psp2-tooling's Target Manager stand-in serves host0:, input and launches on the DECI4p links.
+DECI4P_HOST = Path(__file__).resolve().parent.parent / 'psp2-tooling/devkit/deci4p_host.py'
+
+
+class QMPStream:
+    """Keep partial replies across host pauses, bounded by the capture deadline.
+
+    socket.makefile cannot resume readline after a timeout. A short socket
+    timeout here is only a polling interval, never a guest-stall verdict.
+    """
+    def __init__(self, sock, proc, deadline):
+        self.sock, self.proc, self.deadline = sock, proc, deadline
+        self.pending = bytearray()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def write(self, data):
+        self.sock.sendall(data)
+
+    def readline(self):
+        while b'\n' not in self.pending:
+            if time.monotonic() >= self.deadline:
+                raise TimeoutError('host observation budget exhausted while waiting for QMP')
+            try:
+                data = self.sock.recv(65536)
+            except socket.timeout:
+                if self.proc.poll() is not None:
+                    raise RuntimeError('QEMU exited while waiting for a monitor reply')
+                continue
+            if not data:
+                raise RuntimeError('QMP connection closed')
+            self.pending.extend(data)
+        line, _, remainder = self.pending.partition(b'\n')
+        self.pending = bytearray(remainder)
+        return bytes(line) + b'\n'
+
+
+def write_json(path, value):
+    # Readers can inspect an active capture without seeing a truncated JSON file.
+    temporary = path.with_name(path.name + '.tmp')
+    temporary.write_text(json.dumps(value, indent=2) + '\n')
+    temporary.replace(path)
+
+
+def file_identity(path):
+    path = Path(path).resolve()
+    digest = hashlib.sha256()
+    with path.open('rb') as source:
+        for block in iter(lambda: source.read(1024 * 1024), b''):
+            digest.update(block)
+    return {'path': str(path), 'size': path.stat().st_size,
+            'sha256': digest.hexdigest()}
+
+
+def source_identity(root):
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(root), *args],
+                                       stderr=subprocess.DEVNULL)
+    return {'head': git('rev-parse', 'HEAD').decode().strip(),
+            'status': git('status', '--porcelain').decode(),
+            # Untracked source is listed in status, not covered by this digest.
+            'tracked_diff_sha256': hashlib.sha256(git('diff', 'HEAD')).hexdigest()}
+
+
+def module_milestones(uart):
+    result = []
+    for line_number, line in enumerate(uart.splitlines(keepends=True), 1):
+        # UART is written incrementally. A partial status line is not yet a
+        # module result; keep it in the raw log and wait for its terminator.
+        if not line.endswith(('\n', '\r')):
+            continue
+        match = re.match(r'\[(Sce\w+)\s*\]:(text=|Starting.*)', line)
+        if match:
+            result.append({'module': match[1], 'line': line_number,
+                           'event': 'loaded' if match[2] == 'text=' else 'start-result',
+                           'message': line.strip()})
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--attempts', type=int, default=1)
+    parser.add_argument('--seconds', type=float, default=45)
+    parser.add_argument('--interval', type=float, default=2)
+    parser.add_argument('--progress-seconds', type=float, default=10,
+                        help='report UART length and guest system-timer ticks at this host interval')
+    parser.add_argument('--until-uart', help='capture once this regex matches UART output')
+    parser.add_argument('--after-uart-seconds', type=float, default=0,
+                        help='continue this many host seconds after the first UART match')
+    parser.add_argument('--guest-seconds', type=float,
+                        help='sampled virtual-time budget; may overshoot between polls (requires clock properties)')
+    parser.add_argument('--final-monitor', action='append', default=[], metavar='COMMAND',
+                        help='HMP command to run once the VM is stopped at the end (repeatable; '
+                             'output in final-monitor.txt). Debugging only: avoid device reads')
+    parser.add_argument('--final-memory', action='append', default=[], metavar='CPU:REG:WORDS',
+                        help='at the end, dump WORDS words of guest virtual memory at register REG '
+                             '(R00..R15) of CPU, e.g. 3:R13:128 for a kernel stack (final-monitor.txt)')
+    parser.add_argument('qemu_args', nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    if args.attempts < 1 or any(not math.isfinite(value) or value <= 0 for value in (args.seconds, args.interval, args.progress_seconds)):
+        parser.error('attempts and time intervals must be positive')
+    if not math.isfinite(args.after_uart_seconds) or args.after_uart_seconds < 0 or (args.after_uart_seconds and not args.until_uart):
+        parser.error('after-uart-seconds requires until-uart and must be nonnegative')
+    if args.guest_seconds is not None and (not math.isfinite(args.guest_seconds) or args.guest_seconds <= 0):
+        parser.error('guest-seconds must be positive')
+    try:
+        until = re.compile(args.until_uart) if args.until_uart else None
+    except re.error as exc:
+        parser.error(f'invalid until-uart regex: {exc}')
+    root = Path(__file__).resolve().parent.parent
+    if os.environ.get('SYSCON_NVS'):
+        nvs = Path(os.environ['SYSCON_NVS'])
+        if not nvs.is_absolute():
+            nvs = root / nvs
+        os.environ['SYSCON_NVS'] = str(nvs.resolve())
+    base = root / 'build/runs'
+    base.mkdir(parents=True, exist_ok=True)
+    extra = args.qemu_args
+    if extra[:1] == ['--']:
+        extra = extra[1:]
+    if not any(arg in ('-accel', '-icount') or arg.startswith(('-accel=', '-icount='))
+               for arg in extra):
+        extra = ['-accel', 'tcg,thread=single', '-icount', 'shift=0,sleep=off', *extra]
+        os.environ.setdefault('PSP2_ICOUNT_QUANTUM', '1')
+
+    for _ in range(args.attempts):
+        dest = Path(tempfile.mkdtemp(prefix=time.strftime('run-%Y%m%d-%H%M%S-'), dir=base))
+        # Keep a stable inspection path for the newest capture. Use a relative
+        # target so the capture tree remains relocatable, and replace it
+        # atomically so readers never observe a half-created link.
+        last_run = base / 'last-run'
+        temporary_link = base / f'.last-run.{os.getpid()}.tmp'
+        try:
+            temporary_link.unlink()
+        except FileNotFoundError:
+            pass
+        temporary_link.symlink_to(dest.name)
+        os.replace(temporary_link, last_run)
+        # Keep the socket path short regardless of checkout location.
+        with tempfile.TemporaryDirectory(prefix='psp2-qmp-') as tmp, CaptureLogs(dest) as logs:
+            endpoint = str(Path(tmp) / 'monitor.sock')
+            run_extra = list(extra)
+            inherited = [logs.writers['uart']]
+            # A user-supplied -D would otherwise bypass the combined collector.
+            # Keep the original destination as a copy after QEMU closes its log.
+            diagnostic_copy = None
+            if '-D' in run_extra:
+                option = run_extra.index('-D')
+                diagnostic_copy = Path(run_extra[option + 1])
+                run_extra[option + 1] = f'/dev/fd/{logs.writers["qemu"]}'
+                inherited.append(logs.writers['qemu'])
+            machine = os.environ.get('MACH', 'psp2')
+            nvs = os.environ.get('SYSCON_NVS')
+            if nvs:
+                if ',' in nvs:
+                    parser.error('SYSCON_NVS path must not contain a comma')
+                machine += ',syscon-nvs=' + nvs
+            command = [
+                os.environ.get('QEMU', str(root / 'qemu/build/qemu-system-arm')),
+                '-M', machine, '-smp', '4',
+                '-bios', os.environ.get('BIOS', str(Path.home() / 'psvita-elfs/slb2/nsbl.bin')),
+                '-serial', f'file:/dev/fd/{logs.writers["uart"]}', '-display', 'none',
+                '-drive', 'if=sd,format=raw,file=' + os.environ.get('EMMC', 'build/emmc.img'),
+                '-qmp', 'unix:' + endpoint + ',server=on,wait=off', *run_extra,
+            ]
+            (dest / 'command.json').write_text(json.dumps(command, indent=2) + '\n')
+            run_env = dict(os.environ)
+            for source in ('iftu', 'sgx'):
+                frames = dest / 'frames' / source
+                frames.mkdir(parents=True)
+                run_env[f'PSP2_{source.upper()}_FRAME_DIR'] = str(frames)
+            configuration = {
+                'seconds': args.seconds, 'interval': args.interval,
+                'until_uart': args.until_uart,
+                'after_uart_seconds': args.after_uart_seconds,
+                'guest_seconds': args.guest_seconds,
+                'progress_seconds': args.progress_seconds,
+                'PSP2_ICOUNT_QUANTUM': os.environ.get('PSP2_ICOUNT_QUANTUM'),
+                'psp2_environment': {key: value for key, value in run_env.items()
+                                     if key.startswith('PSP2_')},
+                'log_order': 'host receive order; independent stream buffering may reorder guest events',
+                'kernel_log': 'kernel.log mirrors uart.log; kernel printf has no independent channel',
+                'iftu_frame_sampling': '100 ms guest time; unchanged scanouts omitted',
+                'affinity': sorted(os.sched_getaffinity(0)),
+            }
+            (dest / 'configuration.json').write_text(json.dumps(configuration, indent=2) + '\n')
+            manifest = {
+                'qemu_binary': file_identity(command[0]),
+                'bios': file_identity(command[command.index('-bios') + 1]),
+                'source': source_identity(root),
+                'qemu_source': source_identity(root / 'qemu'),
+                'snapshot_scope': 'ARM samples; separately threaded MeP is not stopped',
+            }
+            (dest / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+            proc = subprocess.Popen(command, cwd=root, stdout=logs.writers['stdout'],
+                stderr=logs.writers['stderr'], pass_fds=tuple(inherited), env=run_env)
+            logs.launched()
+            proc_started = time.monotonic()
+            # Allow monitor cleanup after the host capture budget, without
+            # a separate short watchdog that mistakes host pauses for hangs.
+            monitor_deadline = proc_started + args.seconds + args.interval + 30
+            try:
+                deadline = monitor_deadline
+                while not Path(endpoint).exists():
+                    if proc.poll() is not None:
+                        raise RuntimeError(f'QEMU exited; see {dest / "stderr.log"}')
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError('host observation budget exhausted before QMP startup')
+                    time.sleep(0.1)
+                # QEMU creates the Unix socket node before listen() has
+                # necessarily completed.  A loaded host can therefore expose
+                # the path while connect() still returns ECONNREFUSED.  Treat
+                # that interval like the preceding path wait instead of
+                # aborting an otherwise valid long capture.
+                while True:
+                    sock = socket.socket(socket.AF_UNIX)
+                    sock.settimeout(1)
+                    try:
+                        sock.connect(endpoint)
+                        break
+                    except (ConnectionRefusedError, FileNotFoundError):
+                        sock.close()
+                        if proc.poll() is not None:
+                            raise RuntimeError(f'QEMU exited before QMP accepted a connection; '
+                                               f'see {dest / "stderr.log"}')
+                        if time.monotonic() >= monitor_deadline:
+                            raise TimeoutError('host observation budget exhausted before QMP accepted a connection')
+                        time.sleep(0.05)
+                with sock:
+                    with QMPStream(sock, proc, monitor_deadline) as stream:
+                        stream.readline()  # QMP greeting
+
+                        def qmp(name, arguments=None):
+                            stream.write((json.dumps({'execute': name, 'arguments': arguments or {}}) + '\n').encode())
+                            while True:
+                                line = stream.readline()
+                                if not line:
+                                    raise RuntimeError('QMP connection closed')
+                                reply = json.loads(line)
+                                if 'error' in reply:
+                                    raise RuntimeError(reply['error'])
+                                if 'return' in reply:
+                                    return reply['return']
+
+                        def monitor(command):
+                            return qmp('human-monitor-command', {'command-line': command})
+
+                            qmp('qmp_capabilities')
+                            properties = {item['name'] for item in qmp('qom-list', {'path': '/machine'})}
+                            clocks = {'virtual-time-ns', 'next-virtual-event-delay-ns'} <= properties
+                            if args.guest_seconds is not None and not clocks:
+                                raise RuntimeError('guest-seconds requires the PSP2 diagnostic clock properties')
+                            def clock_value(name):
+                                return qmp('qom-get', {'path': '/machine', 'property': name})
+                            initial_virtual = clock_value('virtual-time-ns') if clocks else None
+                            started = proc_started
+                            observations = []
+                            next_report = 0.0
+                            matched = False
+                            matched_at = None
+                            virtual_elapsed = None
+                            stop_reason = None
+                            while True:
+                                iteration_started = time.monotonic()
+                                elapsed = iteration_started - started
+                                uart = (dest / 'uart.log').read_text(errors='replace')
+                                matched = bool(until and until.search(uart))
+                                if matched and matched_at is None:
+                                    matched_at = elapsed
+                                virtual_ns = clock_value('virtual-time-ns') if clocks else None
+                                if virtual_ns is not None:
+                                    virtual_elapsed = (virtual_ns - initial_virtual) / 1e9
+                                if elapsed >= args.seconds:
+                                    stop_reason = 'host-budget-exhausted'
+                                elif args.guest_seconds is not None and virtual_elapsed >= args.guest_seconds:
+                                    stop_reason = 'guest-budget-reached'
+                                elif matched_at is not None and elapsed - matched_at >= args.after_uart_seconds:
+                                    stop_reason = 'uart-milestone-reached'
+                                done = stop_reason is not None
+                                if elapsed >= next_report or done:
+                                    # LRT5 is the firmware's system timer. Reads are
+                                    # non-destructive; unlike GIC MMIO, safe via HMP.
+                                    timer = monitor('xp/8wx 0xe20b6000')
+                                    words = [int(x, 16) for x in re.findall(r'0x([0-9a-fA-F]{8})', timer)]
+                                    ticks = words[0] | (words[1] << 32) if len(words) == 8 else None
+                                    observation = {
+                                        'host_seconds': round(elapsed, 3),
+                                        'virtual_time_ns': virtual_ns,
+                                        'arm_instruction_count': clock_value('arm-instruction-count') if 'arm-instruction-count' in properties else None,
+                                        'host_load_average': list(os.getloadavg()),
+                                        'virtual_elapsed_seconds': virtual_elapsed,
+                                        'next_virtual_event_delay_ns': clock_value('next-virtual-event-delay-ns') if clocks else None,
+                                        'qemu_status': qmp('query-status'),
+                                        'uart_lines': len(uart.splitlines()),
+                                        'system_timer_ticks': ticks,
+                                        'timer_control': words[7] if len(words) == 8 else None,
+                                        'until_uart_matched': matched,
+                                    }
+                                    milestones = module_milestones(uart)
+                                    observation['last_module_milestone'] = milestones[-1] if milestones else None
+                                    observation['host_seconds'] = round(time.monotonic() - started, 3)
+                                    observation['sample_duration_host_seconds'] = round(time.monotonic() - iteration_started, 3)
+                                    observations.append(observation)
+                                    write_json(dest / 'milestones.json', milestones)
+                                    if args.progress_registers:
+                                        sample = f'registers-progress-{len(observations):04d}.txt'
+                                        (dest / sample).write_text(monitor('info registers -a'))
+                                        observation['arm_register_sample'] = sample
+                                    write_json(dest / 'progress.json', observations)
+                                    print(f'{dest.name}: host {observation["host_seconds"]:.1f}s, '
+                                          f'{observation["uart_lines"]} UART lines, '
+                                          f'guest system-timer ticks={ticks}, virtual elapsed={virtual_elapsed}', flush=True)
+                                    next_report = time.monotonic() - started + args.progress_seconds
+                                if done:
+                                    break
+                                time.sleep(min(0.5, max(0.01, args.seconds - elapsed)))
+                            result = {'stop_reason': stop_reason,
+                                      'host_seconds': round(time.monotonic() - started, 3),
+                                      'virtual_elapsed_seconds': virtual_elapsed,
+                                      'uart_milestone_first_seen_host_seconds': matched_at,
+                                      'boot_complete': None}
+                            write_json(dest / 'result.json', result)
+                            first = monitor('info registers -a')
+                            (dest / 'registers-first.txt').write_text(first)
+                            time.sleep(args.interval)
+                            qmp('stop')
+                            second = monitor('info registers -a')
+                            (dest / 'registers-stopped.txt').write_text(second)
+                            memory = []
+                            uart = (dest / 'uart.log').read_text(errors='replace')
+                            matched = bool(until and until.search(uart))
+                            if matched and matched_at is None:
+                                matched_at = elapsed
+                            if save_at and saved is None and save_at.search(uart):
+                                saved = take_snapshot()
+                            virtual_ns = clock_value('virtual-time-ns') if clocks else None
+                            if virtual_ns is not None:
+                                virtual_elapsed = (virtual_ns - initial_virtual) / 1e9
+                            if elapsed >= args.seconds:
+                                stop_reason = 'host-budget-exhausted'
+                            elif args.guest_seconds is not None and virtual_elapsed >= args.guest_seconds:
+                                stop_reason = 'guest-budget-reached'
+                            elif matched_at is not None and elapsed - matched_at >= args.after_uart_seconds:
+                                stop_reason = 'uart-milestone-reached'
+                            done = stop_reason is not None
+                            if elapsed >= next_report or done:
+                                # LRT5 is the firmware's system timer. Reads are
+                                # non-destructive; unlike GIC MMIO, safe via HMP.
+                                timer = monitor('xp/8wx 0xe20b6000')
+                                words = [int(x, 16) for x in re.findall(r'0x([0-9a-fA-F]{8})', timer)]
+                                ticks = words[0] | (words[1] << 32) if len(words) == 8 else None
+                                observation = {
+                                    'host_seconds': round(elapsed, 3),
+                                    'virtual_time_ns': virtual_ns,
+                                    'arm_instruction_count': clock_value('arm-instruction-count') if 'arm-instruction-count' in properties else None,
+                                    'host_load_average': list(os.getloadavg()),
+                                    'virtual_elapsed_seconds': virtual_elapsed,
+                                    'next_virtual_event_delay_ns': clock_value('next-virtual-event-delay-ns') if clocks else None,
+                                    'qemu_status': qmp('query-status'),
+                                    'uart_lines': len(uart.splitlines()),
+                                    'system_timer_ticks': ticks,
+                                    'timer_control': words[7] if len(words) == 8 else None,
+                                    'until_uart_matched': matched,
+                                }
+                                milestones = module_milestones(uart)
+                                observation['last_module_milestone'] = milestones[-1] if milestones else None
+                                observation['host_seconds'] = round(time.monotonic() - started, 3)
+                                observation['sample_duration_host_seconds'] = round(time.monotonic() - iteration_started, 3)
+                                observations.append(observation)
+                                write_json(dest / 'milestones.json', milestones)
+                                if args.progress_registers:
+                                    sample = f'registers-progress-{len(observations):04d}.txt'
+                                    (dest / sample).write_text(monitor('info registers -a'))
+                                    observation['arm_register_sample'] = sample
+                                write_json(dest / 'progress.json', observations)
+                                print(f'{dest.name}: host {observation["host_seconds"]:.1f}s, '
+                                      f'{observation["uart_lines"]} UART lines, '
+                                      f'guest system-timer ticks={ticks}, virtual elapsed={virtual_elapsed}', flush=True)
+                                next_report = time.monotonic() - started + args.progress_seconds
+                            if done:
+                                break
+                            time.sleep(min(0.5, max(0.01, args.seconds - elapsed)))
+                        result = {'stop_reason': stop_reason,
+                                  'host_seconds': round(time.monotonic() - started, 3),
+                                  'virtual_elapsed_seconds': virtual_elapsed,
+                                  'uart_milestone_first_seen_host_seconds': matched_at,
+                                  'boot_complete': None,
+                                  'snapshot': {'saved': saved, 'restored': restored}}
+                        write_json(dest / 'result.json', result)
+                        first = monitor('info registers -a')
+                        (dest / 'registers-first.txt').write_text(first)
+                        time.sleep(args.interval)
+                        qmp('stop')
+                        second = monitor('info registers -a')
+                        (dest / 'registers-stopped.txt').write_text(second)
+                        uart = (dest / 'uart.log').read_text(errors='replace')
+                        sysmem = re.search(r'\[SceSysmem\s*\]:text=0x([0-9a-fA-F]+)', uart)
+                        barriers = [(0x51014a7c, 0x51014ab0, 0x51014b10)]
+                        if sysmem:
+                            text_base = int(sysmem[1], 16)
+                            barriers.append((text_base + 0x22b80, text_base + 0x22bb4, text_base + 0x22c20))
+                        for cpu, registers in re.findall(r'CPU#(\d+)(.*?)(?=CPU#|\Z)', second, re.S):
+                            monitor('cpu ' + cpu)
+                            # Acquire keeps lock in R04; release keeps it in R05.
+                            # Only follow pointers inside decoded barriers; arbitrary
+                            # registers may point at unsafe MMIO such as the GIC.
+                            pc = int(re.search(r'R15=([0-9a-fA-F]+)', registers)[1], 16)
+                            names = set()
+                            for acquire, release, end in barriers:
+                                if acquire <= pc < end:
+                                    names.add('R04' if pc < release else 'R05')
+                            for name in sorted(names):
+                                match = re.search(name + r'=([0-9a-fA-F]+)', registers)
+                                if match:
+                                    addr = int(match[1], 16)
+                                    # Avoid unaligned garbage and device space (GIC
+                                    # debug reads can crash QEMU). Normal RAM only.
+                                    if 0x1000 <= addr < 0x60000000 and addr % 4 == 0:
+                                        memory.append(f'CPU {cpu} {name} {addr:#x}\n' + monitor(f'x/4wx {addr:#x}'))
+                        memory.append('NSKBL physical lock\n' + monitor('xp/4wx 0x51028008'))
+                        (dest / 'memory.txt').write_text('\n'.join(memory))
+                        final = []
+                        cpu_registers = dict(re.findall(r'CPU#(\d+)(.*?)(?=CPU#|\Z)', second, re.S))
+                        for spec in args.final_memory:
+                            cpu, name, words = spec.split(':')
+                            match = re.search(name + r'=([0-9a-fA-F]+)', cpu_registers.get(cpu, ''))
+                            if not match:
+                                final.append(f'{spec}: no such register sample')
+                                continue
+                            addr = int(match[1], 16)
+                            # Guest RAM only; device space (GIC and friends) is not safe to read here.
+                            if not (0x1000 <= addr < 0xE0000000):
+                                final.append(f'{spec}: {addr:#x} is outside guest RAM, skipped')
+                                continue
+                            final.append(f'CPU {cpu} {name}={addr:#x}\n' + monitor(f'x/{int(words)}wx {addr:#x}'))
+                        for command_line in args.final_monitor:
+                            final.append(f'(monitor) {command_line}\n' + monitor(command_line))
+                        if final:
+                            (dest / 'final-monitor.txt').write_text('\n'.join(final))
+                        result['final_uart_lines'] = len(uart.splitlines())
+                        write_json(dest / 'result.json', result)
+                        write_json(dest / 'milestones.json', module_milestones(uart))
+                        qmp('quit')
+                proc.wait(timeout=10)
+            except Exception as exc:
+                write_json(dest / 'result.json', {
+                    'stop_reason': 'observation-error',
+                    'host_seconds': round(time.monotonic() - proc_started, 3),
+                    'error': str(exc), 'boot_complete': None,
+                })
+                raise
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+            logs.thread.join(timeout=10)
+            if diagnostic_copy is not None:
+                import shutil
+                shutil.copyfile(dest / 'qemu.log', diagnostic_copy)
+            lines = len((dest / 'uart.log').read_text(errors='replace').splitlines())
+            print(f'{dest.relative_to(root)}: {lines} UART lines', flush=True)
+
+
+if __name__ == '__main__':
+    main()

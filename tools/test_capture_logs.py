@@ -1,0 +1,39 @@
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+import unittest
+
+from capture_logs import CaptureLogs
+
+
+class Logs(unittest.TestCase):
+    def test_raw_streams_partial_lines_and_combined_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with CaptureLogs(root) as logs:
+                # Wait for each receipt to establish an actual cross-stream order.
+                for index, (source, data) in enumerate([
+                    ('uart', b'kernel start\r\n'), ('stderr', b'SGX fra'),
+                    ('stdout', b'hello\n'), ('stderr', b'me\nIFTU scanout\n')], 1):
+                    os.write(logs.writers[source], data)
+                    deadline = time.monotonic() + 3
+                    while len((root / 'combined.jsonl').read_text().splitlines()) < index:
+                        if time.monotonic() > deadline:
+                            self.fail('collector did not drain pipe')
+                        time.sleep(.01)
+            self.assertEqual((root / 'uart.log').read_bytes(), b'kernel start\r\n')
+            self.assertEqual((root / 'stdout.log').read_bytes(), b'hello\n')
+            self.assertEqual((root / 'stderr.log').read_bytes(), b'SGX frame\nIFTU scanout\n')
+            self.assertEqual((root / 'sgx.log').read_bytes(), b'SGX frame\n')
+            self.assertEqual((root / 'iftu.log').read_bytes(), b'IFTU scanout\n')
+            events = [json.loads(line) for line in (root / 'combined.jsonl').read_text().splitlines()]
+            self.assertEqual([event['source'] for event in events], ['uart', 'stderr', 'stdout', 'stderr'])
+            self.assertEqual([event['sequence'] for event in events], [1, 2, 3, 4])
+            self.assertEqual(b''.join(event['text'].encode() for event in events if event['source'] == 'stderr'),
+                             (root / 'stderr.log').read_bytes())
+
+
+if __name__ == '__main__':
+    unittest.main()

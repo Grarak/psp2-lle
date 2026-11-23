@@ -8,10 +8,31 @@ and what NSKBL's init_part (0x5101ff20) actually reads:
   - sector 0: magic "Sony Computer Entertainment Inc.", 0xAA55 at 0x1fe,
     partition table at 0x50, 16 entries of 0x11 bytes {off, sz, code, type, active, flags, unk}
   - os0 = first entry with code 3 and active bit set; its PBR is parsed as FAT12/16/32.
-Every ELF in the dump is wrapped into a compressed fake SELF (vita-make-fself -c) so NSKBL's SELF loader
-(patched enso-style in the machine) can consume it.
+
+The firmware tree is olebeck's; tools/fetch_firmware.py mirrors it. The file sets of os0, vs0 and
+sa0 are the decrypted update package's FAT16 image of each (PUP_dec/os0.bin, vs0.bin, sa0.bin),
+which is what the updater writes. Their SELFs are still encrypted, and nothing here decrypts.
+Each program SELF is replaced by its decrypted ELF from fs_dec/ (<stem>.elf), wrapped as a
+compressed fake SELF (vita-make-fself -c) that retains the original SDK generation,
+application-info record and control-information block while keeping the generated container
+class. The emulated secure world answers for
+those (kprx_auth in qemu/hw/arm/psp2-secmon.c). Every other file,
+including a SELF-format data file, is copied byte for byte. The firmware itself is never modified.
+
+os0:kd/bootimage.skprx stays the boot image container, as on the console; its modules are not also
+laid out as loose files. vs0_tarpatch, which the updater applies over vs0, is overlaid the same way
+from fs/ and fs_dec/. vs0_chmod is not applied, since FAT16 has no permissions.
+
+The SLB2 partitions stay empty. The eMMC copies hold per-console .enp_ files that are in no dump,
+and the kernel does not use them: NSKBL comes in through -bios and the secure kernel through
+cmep=. The eMMC model wants a power-of-2 image below 2 GB.
 """
-import argparse, os, shutil, struct, subprocess, sys
+import argparse
+import os
+import shutil
+import struct
+import subprocess
+import sys
 
 SECTOR = 0x200
 MAGIC = b'Sony Computer Entertainment Inc.'
@@ -115,42 +136,24 @@ def fat_tree(img):
         fs.close()
 
 
-def build_os0_tree(dump, stage, fself_bin):
-    """Populate stage/ with the os0 file tree (fself-wrapped modules + raw data files)."""
-    os0 = os.path.join(dump, 'os0')
-    for root, _dirs, files in os.walk(os0):
-        rel = os.path.relpath(root, os0)
-        if rel.startswith('kd/bootimage'):
-            continue  # dump has bootimage exploded to ELFs; real os0 has kd/bootimage.skprx
-        for f in files:
-            src = os.path.join(root, f)
-            if f.endswith('.elf'):
-                dst = os.path.join(stage, rel, f[:-4])
-                make_fself(src, dst, fself_bin)
-            else:
-                dst = os.path.join(stage, rel, f)
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                if not os.path.exists(dst):
-                    shutil.copy2(src, dst)
-
-
-def build_vs0_tree(dump, stage, fself_bin):
-    """Populate stage/ with the vs0 file tree. A module NAME.elf in the dump's vs0 is the file
-    NAME (shell.self.elf, eboot.bin.elf, NAME.suprx.elf, ...); an ".elf" that is not an ELF is a
-    dumper by-product beside the real file. Empty directories are kept."""
-    vs0 = os.path.join(dump, 'vs0')
-    for root, _dirs, files in os.walk(vs0):
-        rel = os.path.relpath(root, vs0)
-        os.makedirs(os.path.join(stage, rel), exist_ok=True)
-        for f in files:
-            src = os.path.join(root, f)
-            if f.endswith('.elf'):
-                if is_elf(src):
-                    make_fself(src, os.path.join(stage, rel, f[:-4]), fself_bin)
-                continue
-            dst = os.path.join(stage, rel, f)
-            if not os.path.exists(dst) or os.path.getsize(dst) != os.path.getsize(src):
-                shutil.copy2(src, dst)
+def build_stage(firmware, part, stage, fself_bin, overlay=None):
+    shutil.rmtree(stage, ignore_errors=True)
+    os.makedirs(stage)
+    stats = {'wrapped': 0, 'copied': 0, 'missing': [], 'encrypted': []}
+    dec = os.path.join(firmware, 'fs_dec', part)
+    for rel, data in fat_tree(os.path.join(firmware, 'PUP_dec', part + '.bin')):
+        if data is None:
+            os.makedirs(os.path.join(stage, rel), exist_ok=True)
+        else:
+            place(data, rel, stage, dec, fself_bin, stats)
+    if overlay:
+        src, dec = os.path.join(firmware, 'fs', overlay), os.path.join(firmware, 'fs_dec', overlay)
+        for base, _, files in os.walk(src):
+            for f in files:
+                rel = os.path.relpath(os.path.join(base, f), src)
+                with open(os.path.join(base, f), 'rb') as fh:
+                    place(fh.read(), rel, stage, dec, fself_bin, stats)
+    return stats
 
 
 def make_fat16(img, size_bytes, stage, label):
