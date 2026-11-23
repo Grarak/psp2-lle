@@ -172,6 +172,10 @@ def make_fat16(img, size_bytes, stage, label):
         for f in sorted(files):
             with open(os.path.join(root, f), 'rb') as fh:
                 fs.writebytes(os.path.join(base, f), fh.read())
+    # NSKBL can match a truncated 8.3 alias before a later exact LFN. Avoid
+    # aliases such as DECI4P_S.SKP shadowing deci4p_sdfmgr.skprx.
+    from fat_aliases import repair_aliases
+    repair_aliases(fs, apply=True)
     fs.close()
 
 
