@@ -26,7 +26,7 @@ as storage.
 | ScePervasive2 +0xF40 bit 0 | card inserted |
 | ScePervasive2 +0xF44 | insert interrupt state: bit 0 removed, bit 1 inserted |
 | ScePervasiveReset, ScePervasiveGate +0xB0 | reset and clock |
-| ScePervasiveBaseClk +0xB0 | the clock: 0x10000 = 20, 0x10001 = 40, 0x10002 = 60 MHz; SceMsif selects speed 4, 5 or 6 |
+| ScePervasiveBaseClk +0xB0 | the clock: 0x10000 = 20, 0x10001 = 40, 0x10002 = 60 MHz; SceMsif selects speed 4, 5 or 6: 20 MHz for the serial bus, 40 for the 4-bit parallel bus, 60 for the 8-bit one |
 | 0x1D000000, 0x1000 | a read-as-zero, write-discard page SceMsif uses as a DMA source or sink; gated by ScePervasiveGate +0x178 mask 0x10 |
 
 Both interrupts have priority 128 and target CPU mask 0xF.
@@ -49,6 +49,7 @@ Both interrupts have priority 128 and target CPU mask 0xF.
 | +0x3C | system control: bits 7:6 bus mode (01 serial), bit 15 reset |
 | +0x80, +0x84, +0x88 | port 0 DMA descriptor: address, next, size and flags |
 | +0x90, +0x94, +0x98 | port 1 DMA descriptor |
+| +0xA0 | configuration, written at card bring-up by SoC revision: below 0x100, bits 14:8 = 3 (0 on a PS TV); at 0x100, bits 23:16 and 3:0 = 0x35 and 0xC, or 0x07 and 0xA from hardware info 0x800000 on. SceMsif keeps it across its controller reset |
 
 **DMA descriptors** are three words: a physical address, the address of the next descriptor and
 a flags-and-length word whose low 16 bits are a word count; bit 30 links to the next descriptor.
@@ -82,6 +83,13 @@ register 0xB4; the parallel ones test the low byte of 0xB8 directly.
 | `62a9` | store register 6 to +0x28 |
 | `0301` | at word 1, where every exit jumps: the end, with register 7 as the exit code |
 | `0000` | no operation |
+
+**Bus speed.** SceMsif brings a card up on the 4-bit parallel bus at 40 MHz. Its 8-bit mode
+(card system parameter 0x40, +0x3C bit 6, 60 MHz) is only ever re-applied on resume, and the
+card has no pins for it: nine contacts, four of them data. On a DevKit the 4-bit bus also
+runs at 60 MHz: reads and writes come back right, at 24 us a sector against 33.5 (19.7
+against 14.4 MB/s in 128 KiB commands). A command costs about 0.4 ms before its first
+sector at either clock, and +0xA0 changes neither figure.
 
 A block command in PIO form, as Linux's driver and xerpi's bare-metal code use it: EX_SET_CMD
 carries the command, count and sector through the data FIFO, the card raises BREQ, and each
