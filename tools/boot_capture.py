@@ -472,6 +472,10 @@ def main():
     parser.add_argument('--no-qaf', action='store_true',
                         help='boot as a stock DevKit with no QA flags: secure_kernel then refuses '
                              'the system debugger and MagicGate SELFs with 0x800f0b33')
+    parser.add_argument('--npdrm-rsa-root', type=Path, metavar='FILE',
+                        help='0x100-byte RSA modulus file (tools/mkrif.py rif_rsa_root.bin) '
+                             'standing in for Sony rif signing key; SceNpDrm\'s rif moduli '
+                             'are replaced with it as the module loads')
     parser.add_argument("--secure-nvs-keys", type=Path, metavar="FILE",
                         help="32-byte AES-XTS key pair from tools/mkqaf.py; normally selected "
                              "automatically with the Qaf directory")
@@ -683,6 +687,19 @@ def main():
                 if msif:
                     require_removable_card_nvs(parser, nvs)
                 machine += ',syscon-nvs=' + nvs
+            if args.secure_nvs_keys:
+                secure_nvs_keys = (args.secure_nvs_keys if args.secure_nvs_keys.is_absolute()
+                                   else root / args.secure_nvs_keys).resolve()
+                if not secure_nvs_keys.is_file():
+                    parser.error(f"--secure-nvs-keys {secure_nvs_keys} does not exist")
+                machine += ",secure-nvs-keys=" + str(secure_nvs_keys)
+            if args.npdrm_rsa_root:
+                rsa_root = (args.npdrm_rsa_root if args.npdrm_rsa_root.is_absolute()
+                            else root / args.npdrm_rsa_root).resolve()
+                if not rsa_root.exists():
+                    parser.error(f'--npdrm-rsa-root {rsa_root} does not exist '
+                                 '(tools/mkrif.py writes build/npdrm-root/rif_rsa_root.bin)')
+                machine += ',npdrm-rsa-root=' + str(rsa_root)
             if args.msif_ecdsa_root:
                 msif_root = (args.msif_ecdsa_root if args.msif_ecdsa_root.is_absolute()
                              else root / args.msif_ecdsa_root).resolve()

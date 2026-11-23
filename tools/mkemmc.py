@@ -21,7 +21,9 @@ vs0_chmod is not applied, since FAT16 has no permissions.
 
 The SLB2 partitions stay empty. The eMMC copies hold per-console .enp_ files that are in no dump,
 and the kernel does not use them: NSKBL comes in through -bios and the secure kernel through
-cmep=. The eMMC model wants a power-of-2 image below 2 GB.
+cmep=. The eMMC model wants a power-of-2 image up to 2 GB and any multiple of 512 bytes above
+it, where it switches to sector addressing as the console's own 4 GB part does: --size-mb 8192
+--ux0-mb 6144 boots and mounts a 6 GB ux0:.
 """
 import argparse
 import os
@@ -245,7 +247,7 @@ def main():
     ap.add_argument('--out', default='build/emmc.img')
     ap.add_argument('--build', default='build/emmc')
     ap.add_argument('--size-mb', type=int, default=1024,
-                    help='QEMU wants a power of two')
+                    help='QEMU wants a power of two up to 2048')
     ap.add_argument('--os0-mb', type=int, default=32)
     ap.add_argument('--vs0-mb', type=int, default=256)
     ap.add_argument('--vd0-mb', type=int, default=32)
