@@ -98,6 +98,7 @@ def full_secure_machine(parser, firmware, model='devkit'):
     """Build a full-secure machine argument from one firmware directory."""
     files = {
         'skbl': firmware / 'SLB2_dec/kernel_boot_loader.self',
+        'skbl-self': firmware / 'SLB2/kernel_boot_loader.self',
         'skbl-auth-self': firmware / 'SLB2/kprx_auth_sm.self',
         'skbl-prog-rvk': firmware / 'SLB2/prog_rvk.srvk',
         'cmep': firmware / 'SLB2_dec/secure_kernel.bin',
