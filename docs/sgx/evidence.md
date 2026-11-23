@@ -1,0 +1,129 @@
+# The experiments behind the tags
+
+Each `[dk: NAME]` tag in these files names one experiment below. `[fw trace: NAME]` names the
+experiment during which Sony's firmware was traced.
+
+All DevKit runs were on one PDEL DevKit (firmware 3.65), driven from a PC: bare-metal payloads
+through its communication processor, Vita OS programs over its debug link. Where a run was on a
+retail unit, the entry says so.
+
+## Bare metal: the GPU programmed from the CPU, no OS
+
+A payload entered through the power-off path ([takeover.md](takeover.md)) programs the SGX
+directly: no microkernel, no interrupts. Later sessions keep it resident and take register and
+memory commands from the PC.
+
+| Name | What ran | Established |
+|---|---|---|
+| baremetal | register tests and USSE microtests run from core 0's event program: bank aliasing, GLOBCOM, the start sequence, kick inputs, the SLC, integer ALU slots | bank 0's broadcast, IR words of the kicks, the SLC flush rules and lost stores, integer ALU behaviour, the bus hangs |
+| resident | scripts over the resident payload: DOUTD and DOUTA targets, SA per pipe, attribute persistence, cache staleness, PDS program caching, soft reset bits | where PDS outputs land, SA per pipe, the DCU and code cache rules, the PDS keeps run programs until a soft reset |
+| first-render | the first TA and 3D from the payload, then the pixel-probe runs 01-16 | a TA's output; the one-triangle recipe drawing exactly; a pixel primary's DOUTA reaching one task per primitive and tile; the background through SA |
+| renders-h | H1-H5: depth store and load, colour load through the background, empty tiles and the render box, DPM thresholds and out-of-memory recovery, TAs appended into an open scene; five TA-format scenes | ZLS addressing and formats, empty tiles skipped, DPM thresholds and grow, append order, TE core rotation |
+| ta-rules | eleven TA-only scenes: strips, fans, lines, partition sizes, stacked blocks over page edges, global and local primitives, block cuts | the parameter format and the block rules |
+| dpm-oom | the global list's size and policy; partial renders with and without deallocation | global pages, OUT_OF_MEMORY_GBL, deallocation to the free list's tail, partial render's EMPTY marking |
+| ctxsw | one scene kept open across another scene's TA and render, its DPM state slot stored and loaded | what the state slot holds and does |
+| ctxsw-wrap | a scene's TAs wrapping round the four TE cores | a TA on a used core replaces that core's region data |
+| zls-stencil | ZLS formats 3, the separate stencil, DF32M's mask, ISP_BGOBJ's mask and stencil | format 3 hangs; stencil and mask storage |
+| zls-offset | depth loads from offset bases, tiled and linear | load bases at 16-byte granularity |
+| pbe-emits | seven sessions of multi-emit end-of-tile programs: pack modes, layouts, swizzles, sidebands, OOFF, two-word pixels | the pack modes, NOADVANCE, odd OOFF hangs, SCALE_AA after a plain emit hangs, 64-bit pixels |
+| pbe-tiles | emits with chosen words into self-naming pictures; eight TWIDDLED strips a tile | the PBE's clip, sizes, bases and TILERELATIVE; x-first tiles from the PBE |
+| eot-task | one end-of-tile program for every tile; the task's registers; emit timing | the end-of-tile task's inputs, the emit rules, an emit's cost |
+| pbe-downscale | SCALE_AA strips and full-size emits from one end of tile over 2x2 tiles | averaging stores and the layout-switch loss |
+| ptla | 2D unit command streams from the CPU: fill, copies, formats, layouts, colour key, copy order; Sony's kick traced | the 2D unit's behaviour |
+| cdram | CDRAM mapped for the GPU: copies, a render target and a texture in it | CDRAM behaves as memory to the GPU |
+| te-split | TAs over the split threshold, the runs' cores and PIMs read back | how MASTER_MP_PRIMITIVE cuts a TA |
+| wbuf | TA-format scenes with WBUFFEN | the W depth |
+| sgx-mark | game-sized TAs and 3Ds, then soft resets with the GPU idle | bit 8 alone hangs the next TA; 0x000C8D00 works |
+| cp-open | GLOBCOM writes and reads over the resident payload | the GLOBCOM latch |
+
+## Under the Vita OS, through libgxm
+
+| Name | What ran | Established |
+|---|---|---|
+| hwtex | texture control words written by hand, sampled over an F32 target through three queries, about 38 runs | the layouts, formats, decodes, swizzles, gamma, palettes and faulting codes |
+| hwtex-cube-mips | mipmapped cube textures | cube face slots |
+| usse | raw-USSE microtests (VPCK, SOP2, shifts, immediates, F16 operations) and libgxm claims tests (address modes, limits, the kill's feedback word, WPOS's fourth lane, secondary programs per pipe) | the instruction rules and libgxm's limits against the hardware |
+| usse-f32-masks, usse-constants | raw-USSE microtests of F32 write masks and first-source constants | the F32 pair rule; constants in lanes |
+| usse-sop | SOP2 sums and SOP3 | one rounding a sum |
+| usse-dual | raw-USSE microtests of dual-issue words (vector, scalar and extended forms); their cost in a driver's fragment programs | both read before either writes; the forms that work; one word's cost; a pair that fails in pixel tasks (explained by usse-internal-w) |
+| usse-internal-w | raw-USSE microtests of scalar results into an internal register's lanes; a game frame replayed with and without dual-issue words | a three-wide dot product writes no lane w; a dual-issue word leaves the boundary after its next instruction unguarded |
+| vpck-int, ima16-forms | integer unpacks; IMA16's byte forms | |
+| gxm-surveys | libgxm's MSAA, store and transfer groups | sample positions, resolve, dither, gamma stores, transfers |
+| msaa-partial | a partial render inside a downscaled MSAA scene | early resolve; the 2x depth stride |
+| mtsync | MACROTILE_SYNC targets reading their own earlier macrotiles; the firmware traced | one kick per macrotile |
+| usse-rate | instruction rates by load, SKIPINV, declared counts; libgxm against the test driver; the GPU's cycle counters | the issue rate, SKIPINV's cost, the clock, core balance |
+| usse-f16 | usse-rate's chain of VMAD2s with and without their F16 bit; raw-USSE F16 forms (F16 DP, F16 VMAD2, VECCOMPLEX RSQ with F16 types) | an F16 word costs an F32 word; the F16 DP is a dp4; F16 VMAD2 writes four lanes; RSQ takes and gives F16 by type 1 |
+| usse-small | usse-rate's chain over a 240x400 target covered once by quads of 32 to 2 pixels, opaque, additive and with a lit program's register counts declared | triangle size alone is free down to 8 fragments a triangle; declared registers cost a factor of three only in larger triangles |
+| texperf | issued texture reads by layout and declared registers; blended layers; program switching | issued reads cost nothing; no instruction cache limit |
+| texperf-scenes | scenes of game pass sizes | libgxm's ~500 µs a scene |
+| filter-weights | a sweep inside one texel | 6-bit truncated weights |
+| fetch-align | index lists and vertex fetches at every alignment and odd strides | any alignment works |
+
+## Under the Vita OS, through a driver of our own
+
+The test driver takes the GPU from SceGpuEs4 ([takeover.md](takeover.md)) and drives it from a
+kernel module. Its test program checks each result against the CPU's computation.
+
+| Name | What ran | Established |
+|---|---|---|
+| takeover | the take and hand-back: holds up to 30 minutes, 100 cycles, suspend while owned | the takeover |
+| store-routing | GPU stores through the test driver's own MMU to uncached, cached and cache-consistent pages | BYP_CC, the event program's counters |
+| triangle-events | the one-triangle recipe 1000 times; event registers of every bank at five phases | where events latch; render times |
+| full-screen | 960x544 renders into CDRAM and the display flip | untouched tiles keep their bytes |
+| draws-1 … draws-7 | per-draw constants through SA, a vertex path, iterators, a texture, blending over the output buffer, 2000 draws with region clips, the code cache | each rule in its file; the iterator's precision; the code cache |
+| sop2-product | texel × colour in one SOP2 | the product's rounding |
+| vertex-phas | draws of the first game renders, replayed | the vertex secondary's PHAS |
+| host-irq | completions routed to the CPU's interrupt through the master's host enable | every master event interrupts; SLC request timing |
+| stencil, pack5551 | the ISP's stencil words; A1R5G5B5's swizzles | |
+| mk-probe | a microkernel of our own: kicks, event inputs, register access by index, instruction costs, parallel register writes, a compiled job list | what an event task has and costs |
+| mk-jobs | the job queue run by that microkernel under a game | the supervisor call for privileged registers; EVENT_KICK |
+| mk-sv-temps | the microkernel's stops after rewriting its code space | code is fetched through the SLC |
+| pds-pb | the PDS arena's windows; a 7104-page parameter buffer | |
+| suspend | suspend and resume while the test driver owns the GPU | |
+
+## Games through the test driver
+
+Live runs of games whose GPU work goes to the test driver, and frame replays: one frame's
+commands recorded in a game and replayed on the DevKit with probe switches, its results compared
+with the recording.
+
+| Name | What ran | Established |
+|---|---|---|
+| console-runs | the first renderer's console runs | internal registers across a wait; the kill's phase rules; NOSCHED placement |
+| vertex-secondary | a game pass dumped vertex by vertex | a secondary program's own loads may land late |
+| light-noise | a game's lit pass | a load past the declared registers |
+| ta-overlap | Sony's firmware traced during a boot; the test driver running the TA over the 3D | which registers Sony writes during a 3D; one parameter buffer; broadcast invalidates only |
+| raw64-pds, etc1a4-split | a game's texture copies | a pixel PDS needs a USE issue; 64-bit reads and pixels; P4's nibble order; untile correctness |
+| clipper-planes | a game with user clip planes | the clipper lockup and clip planes; the debug bus |
+| clipper | a test program flooding the clipper | the lockup's triggers; the guard band |
+| crashes | a game's frame, replayed | the lockup depends on the TE split; SPLIT_MODE |
+| scaleaa-hang, upscale-2x | probes of averaging and plain emits over many tiles | the two SCALE_AA rules |
+| upscale-passes | upscaled renders | the mask hangs scaled renders |
+| pbe-rotate | a game's frame replayed with rotated emits | ROTATE |
+| frame-costs, fragment-costs, lit-registers | a game's frames, replayed with probe switches | VTST's product; per-pixel instruction costs; the tiled store's cost; the mask instead of a kill |
+| shadow-reads | a game's shadow passes | the F32 pair rule in a game |
+| wbuffen-game | a game that W-buffers | W-buffering through the TA; depth feedback's cost; depthf ends the phase |
+| kill-cost | a game's full-screen alpha-tested pass | a kill's cost against alpha 0 |
+| stage-2d | a game mixing 2D operations into its 3D | 2D operations drain the 3D; load costs |
+| page-moves | a game's scene transitions | page moves through the GPU's own MMU writes |
+| mmu-requestors | a game, on a retail unit and the DevKit | an MMU fault's requestor names |
+| widescreen | a game, long soaks | an unexplained 3D stop |
+| cmdlist-render | CPU reads of CDRAM | |
+| retail360 | the 3.60 firmware in an emulator | the 3.60 driver |
+| msaa-games | the test driver's 2x MSAA: seven games' saved states, each with it off and on; one game's stop at its first 2x pass | Sony's 2x registers and the averaging emit render correctly; its cost; a CPU map needs the SLC emptied before the 2D unit's first use |
+| lit-scene-costs | a lit scene: an alpha test in a first phase of its own, dual-issue words padded into every fragment program, skip-invalid on point-sampled reads; then padding by kind (dependent, independent, without NOSCHED, no-ops), extra reads and waits, declared temporaries | a first phase runs for the pixels its kill drops; a dual-issue word's cost; the bit on a texture read; a word's, a read's and a wait's cost; the time by registers a pixel |
+| pipe-use | two games' frames replayed with the SGX's performance counters and per-core cycle counters read around each pass; pass types retyped and reordered behind one fixed load; padding in punch-through programs alone; the mask outside every viewport; the fixed load without iterators | what the performance counters count; the cores evenly busy; the pipes a third used in lit scenes; the cost of punch-through draws between opaque ones; the guard band's margin shaded; registers a pixel on real frames |
+| mask-margin | two games' frames replayed with the ISP's mask over a stored part's margin (whole margin, then inside the part's tiles with the draws' region clip), and with the vertex colour read from a fixed-point issue | a mask-update object makes its tile a rendered one; a colour issue without its float bit |
+| fragment-conversions | the test driver's fragment programs replayed on five games' frames: the vertex colour from a fixed-point iterator, a texture DOUTI before every iterator, U8888 and ETC1 texels read raw | the same pictures each way; a raw ETC1 read costs more than an F16 one |
+| byte-copies | test programs: DMAs at byte offsets, D24S8 and D16 depth buffers read back by DMA at 1x and 2x | U8 copies at any byte; I16ZI16Z's linear rows; a U16 texel read raw; a 2x store's sample rows |
+| linear-stores | five colour formats stored LINEAR by the PBE, read back as a texture, blended over by the next render, read by the CPU and by DMA, against a software renderer; games at 1x, 1.5x and 2x MSAA | two- and three-byte LINEAR stores and their LINEAR reads exact |
+| compressed-cubes | a test program's compressed cube maps (ETC1, ETC1A4 and U8888 cubes of 16 to 512, one level and mipmapped, every face drawn and hashed) against U8888 copies of the same cubes | ETC1 and U8 cube face slots; TWIDDLED stores off a 128-byte multiple fail |
+
+## Other drivers
+
+| Name | What ran | Established |
+|---|---|---|
+| linux-sgx | a Linux GPU driver of our own (for an Android port) on the DevKit, rounds over two days, each stop dumped by SceGpuEs4's register list | DMS_CTRL, multi-core event latching, per-core clocks at a job's end, SLC request races, VDM batch numbers, a microkernel polling for a render |
+| eot2x | libgxm's 2x MSAA traced | libgxm resolves 2x in the PBE |
+| atst8-src0 | U8 fragment programs replayed with the kill word testing the colour itself | ATST8 compares its src0: a U8 colour's alpha, near but not equal to an exact test on the byte |
+| msaa2x-trace | libgxm's 1x downscale and 2x MSAA renders under Sony's firmware in an emulator, every register write the kernel and the microkernel made | a 2x render's TE_AA, 3D_AA_MODE, multisample controls, macrotile rounding, region array size, depth layout and resolve emit |
