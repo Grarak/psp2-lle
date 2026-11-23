@@ -24,6 +24,7 @@ import tempfile
 import time
 
 from capture_logs import CaptureLogs
+from frame_video import FrameVideo, find_ffmpeg
 
 # psp2-tooling's Target Manager stand-in serves host0:, input and launches on the DECI4p links.
 DECI4P_HOST = Path(__file__).resolve().parent.parent / 'psp2-tooling/devkit/deci4p_host.py'
@@ -263,6 +264,25 @@ def main():
     renderer_group.add_argument('--headless', dest='renderer_mode', action='store_const',
                                 const='headless', help='render and capture without a window')
     parser.set_defaults(renderer_mode='window')
+    parser.add_argument('--sgx-renderer', choices=('software', 'vulkan'), default='software',
+                        help='the SGX back end: software (default, accurate) or vulkan (faster, '
+                             'not pixel-equivalent)')
+    parser.add_argument('--no-slc', action='store_true',
+                        help='make GPU stores visible at once instead of modelling the SGX '
+                             "system-level cache: faster, less accurate")
+    parser.add_argument('--camera-front', type=Path, metavar='FILE',
+                        help='framed YUV422 input for the front camera (tools/camera_frame.py)')
+    parser.add_argument('--camera-back', type=Path, metavar='FILE',
+                        help='framed YUV422 input for the back camera (tools/camera_frame.py)')
+    parser.add_argument('--audio', metavar='DRIVER',
+                        help='QEMU audiodev driver that plays the Vita speaker output (I2S7/SPDIF) on '
+                             'the host: pipewire, pa, alsa, sdl, ... or none; default pipewire with '
+                             'a window, none otherwise')
+    parser.add_argument('--video-fps', type=int, default=30, choices=range(1, 61), metavar='FPS',
+                        help='frame rate of video/display.mp4 and video/sgx.mp4 on the guest clock '
+                             '(1..60, default 30)')
+    parser.add_argument('--no-video', action='store_true',
+                        help='do not record the display and SGX videos')
     parser.add_argument('--snapshot-disk', type=Path,
                         help='qcow2 overlay over EMMC for snapshots; created if missing')
     parser.add_argument('--save-at-uart',
@@ -401,12 +421,18 @@ def main():
                 if msif:
                     require_removable_card_nvs(parser, nvs)
                 machine += ',syscon-nvs=' + nvs
+            audio = args.audio or ('pipewire' if args.renderer_mode == 'window' else 'none')
+            audio_args = []
+            if audio != 'none' and '-audiodev' not in run_extra:
+                audio_args = ['-audiodev', f'{audio},id=psp2-speaker',
+                              '-global', 'psp2-audio.audiodev=psp2-speaker']
             command = [
                 qemu_path,
                 '-M', machine, '-smp', '4',
                 '-bios', bios_path,
                 '-serial', f'file:/dev/fd/{logs.writers["uart"]}',
                 '-display', 'sdl' if args.renderer_mode == 'window' else 'none',
+                *audio_args,
                 '-drive', drive, *msif_drive,
                 '-qmp', 'unix:' + endpoint + ',server=on,wait=off', *run_extra,
                 # Restore paused, so the clocks can be checked against the snapshot first.
@@ -414,12 +440,6 @@ def main():
             ]
             (dest / 'command.json').write_text(json.dumps(command, indent=2) + '\n')
             run_env = dict(os.environ)
-            if args.renderer_mode == 'disabled':
-                run_env['PSP2_SGX_RENDER'] = 'off'
-            for source in ('iftu', 'sgx'):
-                frames = dest / 'frames' / source
-                frames.mkdir(parents=True)
-                run_env[f'PSP2_{source.upper()}_FRAME_DIR'] = str(frames)
             configuration = {
                 'seconds': args.seconds, 'interval': args.interval,
                 'until_uart': args.until_uart,
@@ -434,7 +454,14 @@ def main():
                 'renderer_environment': renderer_environment(run_env),
                 'log_order': 'host receive order; independent stream buffering may reorder guest events',
                 'kernel_log': 'kernel.log mirrors uart.log; kernel printf has no independent channel',
-                'iftu_frame_sampling': '100 ms guest time; unchanged scanouts omitted',
+                'video': {
+                    'directory': 'video' if video else None,
+                    'fps': args.video_fps if video else None,
+                    'ffmpeg': ffmpeg,
+                    'display': 'IFTU0 scanout, recorded when changed, at most once per frame',
+                    'sgx': 'each completed SGX render target',
+                    'clock': 'video time equals guest virtual time',
+                },
                 'affinity': sorted(os.sched_getaffinity(0)),
             }
             (dest / 'configuration.json').write_text(json.dumps(configuration, indent=2) + '\n')
@@ -448,12 +475,19 @@ def main():
             }
             (dest / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
             try:
+                if video is not None:
+                    video.start()
                 proc = subprocess.Popen(command, cwd=root, stdout=logs.writers['stdout'],
                     stderr=logs.writers['stderr'], pass_fds=tuple(inherited), env=run_env)
             except BaseException:
+                if video is not None:
+                    video.finish(None)
                 raise
             logs.launched()
+            if video is not None:
+                video.launched()
             proc_started = time.monotonic()
+            final_virtual_ns = None
             # Allow monitor cleanup after the host capture budget, without
             # a separate short watchdog that mistakes host pauses for hangs.
             monitor_deadline = (float('inf') if args.seconds is None else
@@ -638,6 +672,7 @@ def main():
                         (dest / 'registers-first.txt').write_text(first)
                         time.sleep(args.interval)
                         qmp('stop')
+                        final_virtual_ns = clock_value('virtual-time-ns') if clocks else None
                         second = monitor('info registers -a')
                         (dest / 'registers-stopped.txt').write_text(second)
                         uart = (dest / 'uart.log').read_text(errors='replace')
@@ -698,6 +733,19 @@ def main():
                 raise
             finally:
                 stop_process(proc)
+                if video is not None:
+                    summary = video.finish(final_virtual_ns)
+                    result_path = dest / 'result.json'
+                    if result_path.exists():
+                        stored = json.loads(result_path.read_text())
+                        stored['video'] = summary
+                        write_json(result_path, stored)
+                    for name, item in summary['sources'].items():
+                        print(f'{dest.relative_to(root)}/video/{item["video"]}: '
+                              f'{item["records"]} {name} records, {item["seconds"]:.1f} s',
+                              flush=True)
+                    if summary.get('error'):
+                        print(f'video recording error: {summary["error"]}', flush=True)
             logs.thread.join(timeout=10)
             if diagnostic_copy is not None:
                 import shutil
