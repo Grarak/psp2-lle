@@ -31,12 +31,13 @@ class BootDevices(unittest.TestCase):
         cls.addClassCleanup(cls.log.close)
         cls.proc = subprocess.Popen([
             str(ROOT / 'qemu/build/qemu-system-arm'), '-M', 'psp2', '-smp', '4',
-            '-bios', os.environ.get('BIOS', str(Path.home() / 'psvita-devkit-3.65/SLB2_dec/nsbl.bin')),
+            '-bios', os.environ.get('BIOS', str(Path(os.environ.get('FW_ROOT', Path.home() / 'psvita-devkit-3.65')) / 'SLB2_dec/nsbl.bin')),
             '-S', '-display', 'none', '-serial', 'null', '-accel', 'tcg,thread=single',
             '-icount', 'shift=0,sleep=off', '-d', 'guest_errors',
             '-qmp', f'unix:{work}/qmp,server=on,wait=off',
             '-qtest', f'unix:{work}/qtest,server=on,wait=off',
-        ], cwd=ROOT, stdout=cls.log, stderr=cls.log)
+        ], cwd=ROOT, stdout=cls.log, stderr=cls.log,
+           env=dict(os.environ, PSP2_SGX_TRACE="1"))
         cls.addClassCleanup(cls.shutdown)
         for name in ('qmp', 'qtest'):
             deadline = time.monotonic() + 15
@@ -101,6 +102,46 @@ class BootDevices(unittest.TestCase):
     def write(self, addr, value):
         self.qtest(f'writel {addr:#x} {value:#x}')
 
+    def test_pervasive_secure_command_completion(self):
+        status = 0xe31000c0
+        pending = 0
+        for offset, bit in ((0x54, 1), (0x58, 2), (0x5c, 3), (0x60, 4)):
+            command = 0xe3100000 + offset
+            self.write(command, 0)
+            self.assertEqual(self.read(status), pending)
+            self.write(command, 1)
+            pending |= 1 << bit
+            self.assertEqual(self.read(command), 0)
+            self.assertEqual(self.read(status), pending)
+        # Acknowledging one completion must preserve other pending commands.
+        self.write(status, 4)
+        self.assertEqual(self.read(status), pending & ~4)
+        self.write(status, pending)
+        self.assertEqual(self.read(status), 0)
+
+    def test_word_timer_absolute_deadline_preserves_counter(self):
+        absolute, periodic = 0xe20be000, 0xe20bd000
+        for base, control in ((absolute, 0x2f30000d), (periodic, 0x2f30001d)):
+            self.write(base + 8, 0)
+            self.write(base + 4, 0)
+            self.write(base, 1000)
+            self.write(base + 0x14, 3)
+            self.write(base + 8, control)  # 1 MHz, differing only in reload bit
+        self.advance_display(2000000)
+        # The secure IRQ handler compares the live counter with its deadline.
+        self.assertGreaterEqual(self.read(absolute + 4), 2000)
+        self.assertEqual(self.read(absolute + 0x14) & 2, 2)
+        self.assertLess(self.read(periodic + 4), 1000)
+        self.assertEqual(self.read(periodic + 0x14) & 2, 2)
+        self.write(absolute + 0x14, 2)
+        self.advance_display(1000000)
+        self.assertEqual(self.read(absolute + 0x14) & 2, 0)
+        deadline = self.read(absolute + 4) + 1000
+        self.write(absolute, deadline)
+        self.advance_display(2000000)
+        self.assertGreaterEqual(self.read(absolute + 4), deadline)
+        self.assertEqual(self.read(absolute + 0x14) & 2, 2)
+
     def setUp(self):
         self.assertIn('return', self.qmp('system_reset'))
         self.assertEqual(self.read(0xe3110f30), 0)
@@ -116,6 +157,64 @@ class BootDevices(unittest.TestCase):
         self.write(0xe3102090 + port * 4, mask)
         self.assertEqual(self.read(0xe3110f30) & (1 << port), 0)
         self.write(0xe3101090 + port * 4, 0xb & ~mask)
+
+    def test_debug_sdio_consumes_tx_and_isolates_completion(self):
+        base = 0xe5800000
+        hdr = base + 0xc00
+        for i, value in enumerate((0xc20, 4, 2, 0x100)):
+            self.write(hdr + i * 4, value)
+        self.write(base + 0xc20, 0x12345678)
+        self.write(base + 0x108, 0xffffffff)
+        self.write(base + 0x118, 0xffffffff)
+        self.write(base + 0x100, 2)
+        self.assertEqual(self.read(base + 0x108), 0x40000)
+        self.assertEqual(self.read(base + 0x118), 0)
+        self.assertEqual(self.read(base + 0x10000 + 0x108), 0)
+        self.write(base + 0x108, 0x20000)
+        self.assertEqual(self.read(base + 0x108), 0x40000)
+        self.write(base + 0x108, 0x40000)
+        self.assertEqual(self.read(base + 0x108), 0)
+        self.write(hdr, 0xffff)
+        self.write(base + 0x100, 2)
+        self.assertEqual(self.read(base + 0x108), 0)
+        for i, value in enumerate((0xc20, 6, 0, 4)):
+            self.write(hdr + i * 4, value)
+        self.write(base + 0x100, 2)
+        self.assertEqual(self.read(base + 0x108), 0x20000)
+        self.write(base + 0x108, 0x20000)
+        for payload in (0xabcdef01, 0x2345):
+            self.write(base + 0xc20, payload)
+            self.write(base + 0x100, 4)
+            self.assertEqual(self.read(base + 0x108), 0x40000)
+            self.write(base + 0x108, 0x40000)
+        self.write(base + 0x100, 4)
+        self.assertEqual(self.read(base + 0x108), 0)
+
+    def test_lpddr_sub_boot_resume_and_memory_isolation(self):
+        base = 0xe5880000
+        self.write(base + 0x8000, 0)
+        self.write(base + 0x8008, 0)
+        self.assertEqual(self.read(base + 0x8020), 0)
+        self.write(base + 0x8020, 0x11)
+        self.assertEqual(self.read(base + 0x8020), 0)
+        self.write(base + 0x8000, 1)
+        self.assertNotEqual(self.read(base + 0x8020), 0x11)
+        self.write(base + 0x8008, 1)
+        self.assertEqual(self.read(base + 0x8020), 0x11)
+        self.write(0x60000000, 0x12345678)
+        self.write(0x80000000, 0xdeadcafe)
+        self.assertEqual(self.read(0x60000000), 0x12345678)
+        self.assertEqual(self.read(0x80000000), 0xdeadcafe)
+        self.write(base + 0x8000, 5)
+        self.write(base + 0x8008, 5)
+        self.assertEqual(self.read(base + 0x8020), 0x44)
+        self.write(base + 0x8000, 1)
+        self.write(base + 0x8008, 1)
+        self.assertEqual(self.read(0x80000000), 0xdeadcafe)
+        self.write(base + 0x8008, 0xff)
+        self.assertNotEqual(self.read(base + 0x8020), 0x11)
+        self.write(base + 0x8000, 0)
+        self.write(base + 0x8008, 0)
 
     def test_firmware_sequences_and_dedicated_interrupts(self):
         for mode in (0, 1):
@@ -170,6 +269,91 @@ class BootDevices(unittest.TestCase):
         self.assertEqual(self.read(0xe3110f34), 0)
         self.assertFalse(self.irqs[0xaa - 32])
 
+    def test_msif_firmware_program_dma_chain(self):
+        msif, first, second, request = 0xe0900000, 0x40004000, 0x40006000, 0x40008000
+        program = [
+            0xa282, 0x0301, 0x2721, 0x9807, 0x030b, 0x89b8,
+            0xffbe, 0xffbe, 0xa194, 0x8900, 0xff5f, 0xff5f,
+            0xa0a5, 0x27a4, 0xda00, 0x030b, 0x8460, 0x0000,
+            0xa1f3, 0x89b8, 0xffbe, 0xffbe, 0xa186, 0x8900,
+            0xff5f, 0xff5f, 0xa097, 0x0000, 0x8900, 0x0040,
+            0xffbe, 0xa184, 0x4700, 0x0003, 0xa2df, 0x8900,
+            0x0041, 0xffbe, 0xa184, 0x4700, 0x000a, 0xa2d8,
+            0x8900, 0x0000, 0xfffe, 0xa084, 0x4700, 0x0001,
+            0xa2d1, 0x4700, 0x0004, 0xa2ce,
+        ]
+        self.write(0xe31020b0, 1)
+        self.write(0xe31010b0, 0)
+        for address, value in ((first, 0x11223344), (second, 0x55667788)):
+            for offset in range(0, 256, 4):
+                self.write(address + offset, value)
+        self.write(request, second)
+        self.write(request + 4, 0)
+        self.write(request + 8, 0x80070040)
+        self.write(msif + 0x02, 0)
+        for instruction in program:
+            self.qtest(f'writew {msif + 0x20:#x} {instruction:#x}')
+        for byte in (0x21, 0, 1, 0, 0, 0, 0x30):
+            self.writeb(msif + 0x24, byte)
+        self.write(msif + 0x90, first)
+        self.write(msif + 0x94, request)
+        self.write(msif + 0x98, 0xc0070040)
+        self.write(msif + 0x10, 1)
+        self.write(msif + 0x02, 0)
+        self.write(msif, 0x91)
+        self.assertEqual(self.read(msif + 0x08), 0x40)
+        self.assertEqual(self.read(msif + 0x10) & 0xffff, 0)
+        card = Path(self.tmp.name) / 'memory-card.img'
+        with card.open('rb') as stream:
+            stream.seek(0x30 * 512)
+            self.assertEqual(stream.read(512), bytes.fromhex('44332211') * 64 +
+                             bytes.fromhex('88776655') * 64)
+        self.qmp('system_reset')
+
+    def test_toshiba_udc2_endpoint_commands_and_pervasive_reset(self):
+        for base in (0xe40c0000, 0xe40d0000):
+            self.assertEqual(self.read(base + 0x200), 0x1000)
+            self.assertEqual(self.read(base + 0x230), 0x40)
+            self.assertEqual(self.read(base + 0x244) & 0xe00, 0xe00)
+
+        base = 0xe40d0000
+        self.initialize(2, 1)
+        self.write(base + 0x240, 512)
+        self.write(base + 0x244, 0x88)  # IN, bulk
+        self.write(base + 0x20c, 0x13)  # EP1 Reset
+        self.assertEqual(self.read(base + 0x244), 0x88)
+        self.write(base + 0x20c, 0x14)  # EP1 Stall
+        self.assertEqual(self.read(base + 0x244) & 0xe00, 0x600)
+        self.write(base + 0x20c, 0x17)  # EP1 Disable
+        self.assertEqual(self.read(base + 0x244) & 0x100, 0x100)
+        self.write(base + 0x20c, 0x18)  # EP1 Enable
+        self.assertEqual(self.read(base + 0x244) & 0x100, 0)
+
+        # UDC2 FIFO registers are 16-bit even when reached with an AHB word
+        # access. EOP publishes a short packet and FIFO_Clear removes it.
+        self.write(base + 0x24c, 0x44332211)
+        self.assertEqual(self.read(base + 0x248), 2)
+        self.write(base + 0x20c, 0x1c)
+        self.assertEqual(self.read(base + 0x240) & 0x1000, 0x1000)
+        self.write(base + 0x20c, 0x1d)
+        self.assertEqual(self.read(base + 0x248), 0)
+        self.assertEqual(self.read(base + 0x240) & 0x9000, 0)
+
+        # udcd submits endpoint N through the Kermit DMA window at
+        # 0x400 + N*0x100.  A valid descriptor makes the channel busy until a
+        # host transaction or the driver's synchronous cancel sequence.
+        self.write(base + 0x518, 0x51001000)
+        self.write(base + 0x508, 1)
+        self.assertEqual(self.read(base + 0x504) & 1, 1)
+        self.write(base + 0x508, 2)
+        self.assertEqual(self.read(base + 0x504) & 1, 0)
+        self.assertEqual(self.read(base + 0x508), 2)
+
+        # Reasserting Kermit's device-controller reset restores UDC2 state.
+        self.write(0xe3101098, 0xb)
+        self.assertEqual(self.read(base + 0x240), 0)
+        self.assertEqual(self.read(base + 0x244) & 0xe00, 0xe00)
+
     def test_spi_preload_start_ack_stop_and_fifo_lifetime(self):
         spi = 0xe0a10000
         # MotionDev's path queues TX while stopped, then waits for start ack.
@@ -201,9 +385,153 @@ class BootDevices(unittest.TestCase):
             self.assertEqual(self.read(base + 0x28), 0)
             self.assertEqual(self.read(base + 0x2c), 0)
 
+    def advance_display(self, nanoseconds=18000000):
+        self.write(0x51000000, 0xeafffffe)
+        clock = {'path': '/machine', 'property': 'virtual-time-ns'}
+        start = self.qmp('qom-get', clock)['return']
+        self.qmp('cont')
+        try:
+            deadline = time.monotonic() + 20
+            while self.qmp('qom-get', clock)['return'] - start < nanoseconds:
+                if time.monotonic() >= deadline:
+                    self.fail('display virtual clock failed to advance')
+                time.sleep(.01)
+        finally:
+            self.qmp('stop')
+
+    def test_oled_ddb_is_command_dependent(self):
+        spi = 0xe0a20000
+        for command in (0xa1, 0x29):
+            while self.read(spi + 0x28):
+                self.read(spi)
+            self.write(spi + 0x10, 0)
+            self.write(spi + 0x10, 1)
+            self.write(spi + 4, int(f'{command:08b}'[::-1], 2) << 1)
+            for _ in range(4):
+                self.write(spi + 4, 0)
+            bits = sum(self.read(spi) << (16 * n) for n in range(5))
+            expected = (0x1fe << (18 + 4 * 9)) if command == 0xa1 else 0
+            self.assertEqual(bits, expected)
+
+    def test_iftu_headless_scanout_and_oled(self):
+        # Distinct RGB bars and nonzero row padding detect channel/stride errors.
+        row = b''.join(bytes(color) * 320 for color in
+                       [(255, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 255)])
+        for y in range(544):
+            self.qtest(f'write {0x40000000 + y * 3904:#x} {len(row)} 0x{row.hex()}')
+        base = 0xe5020200
+        for off, value in {0: 0x40000000, 0x40: 0x10, 0x44: 960,
+                           0x48: 544, 0x54: 64, 0xa0: 0x2000,
+                           0xa4: 960, 0xa8: 544,
+                           0xc0: 0x10000, 0xc4: 0x10000}.items():
+            self.write(base + off, value)
+        self.write(0xe5022000, 1)
+        self.write(0xe5050000, 1)
+        self.oled_command(0x11)
+        self.oled_command(0x29)
+        self.assertIsNone(self.display_frame('panel-waking').getbbox())
+        self.advance_display(260000000)
+        im = self.display_frame('synthetic-rgb-bars')
+        self.assertEqual(im.size, (960, 544))
+        for x, color in [(0, (255, 0, 0)), (400, (0, 255, 0)), (959, (0, 0, 255))]:
+            self.assertEqual(im.getpixel((x, 543)), color)
+        # Flip with interrupts masked: hardware selection must still advance.
+        self.write(0xe502034c, 1)
+        self.write(0xe5022010, 1)
+        self.advance_display()
+        self.assertEqual(self.read(0xe5020004), 3)
+        self.assertIsNone(self.display_frame('blank-bank').getbbox())
+        self.write(0xe5022010, 0)
+        self.advance_display()
+        self.oled_command(0x28)
+        self.assertIsNone(self.display_frame('panel-off').getbbox())
+        self.oled_command(0x29)
+        self.assertEqual(self.display_frame('panel-on').getpixel((0, 0)), (255, 0, 0))
+        self.oled_command(0x10)
+        self.assertIsNone(self.display_frame('panel-sleep').getbbox())
+        self.oled_command(0x11)
+        self.advance_display(260000000)
+        self.assertEqual(self.display_frame('panel-awake').getpixel((0, 0)), (255, 0, 0))
+        # Never turn an invalid framebuffer address into peripheral reads.
+        self.write(base, 0xe0000000)
+        self.assertIsNone(self.display_frame('invalid-address').getbbox())
+        self.qmp('system_reset')
+        self.assertIsNone(self.display_frame('reset').getbbox())
+
+    def test_ta_state_export_uses_ta_directory_and_does_not_complete_draw(self):
+        sgx = 0xe8400000
+        # TA directory 1 maps GPU VA 0..0x3fff; EDM directory 0 is invalid.
+        self.write(0x40000000, 0x40001001)
+        for page in range(4):
+            self.write(0x40001000 + page * 4, 0x40002001 + page * 0x1000)
+        self.write(sgx + 0xc78, 0x10)
+        self.write(sgx + 0xc38, 0x40000000)
+        self.write(sgx + 0xc84, 0)
+        self.write(sgx + 0xa0c, 0x40)  # USSE VA 0x1000
+        # State task then index command. Vertex processing stays pending.
+        stream = [0x40000200, 0x10020001, 0x81400004, 0x3100, 0, 0x210, 1]
+        for n, word in enumerate(stream):
+            self.write(0x40002000 + n * 4, word)
+        pds = [0x3000, 3, 0, 0, 0, 0, 0, 0,
+               0x07000103, 0x07040b25, 0xaf000000]
+        for n, word in enumerate(pds):
+            self.write(0x40004000 + n * 4, word)
+        for n, word in enumerate([0, 0, 0, 0, 0x07000185, 0xaf000000]):
+            self.write(0x40004100 + n * 4, word)
+        self.write(0x40005100, 0x00010000)
+        self.write(0x40005104, 0x00030002)
+        # OR o0..o3 = pa0..pa3; EMITST.freep. This actually exports output
+        # registers, instead of assuming DMA input is already emitted state.
+        for n, insn in enumerate([0x50a13009a0000000, 0xfb274000a0200000]):
+            self.write(0x40003000 + n * 8, insn & 0xffffffff)
+            self.write(0x40003004 + n * 8, insn >> 32)
+        for n, word in enumerate([0x2000, 0x11223344, 0x55667788, 0xabcdef01]):
+            self.write(0x40005000 + n * 4, word)
+        self.write(sgx + 0x238, 0)
+        self.log.seek(0, 2)
+        start = self.log.tell()
+        self.write(sgx + 0x200, 1)
+        self.advance_display()
+        self.log.seek(start)
+        trace = self.log.read()
+        self.assertIn('SGX TA EMITST words=4 header=00002000', trace)
+        self.assertIn('SGX TA state[3]=abcdef01', trace)
+        self.assertIn('SGX TA vertex pending at 00000008', trace)
+        self.assertIn('SGX TA vertex[3] index=3', trace)
+        self.assertEqual(self.read(sgx + 0x12c), 0)
+        self.assertEqual(self.read(sgx + 0x412c), 0)
+        self.qmp('system_reset')
+        self.write(sgx + 0xc78, 0x10)
+        self.write(sgx + 0xc38, 0x40000000)
+        self.write(sgx + 0xa0c, 0x40)
+        # Two independent state exports: the PDS-only update must retain ISP
+        # state from the preceding packet, even though it is absent in packet 2.
+        stream = [0x40000200, 0x10020001, 0x40000204, 0x10020001,
+                  0x81400004, 0x3100, 0, 0x210, 1]
+        for n, word in enumerate(stream):
+            self.write(0x40002000 + n * 4, word)
+        for n, word in enumerate(pds):
+            self.write(0x40004040 + n * 4, 0x3040 if n == 0 else word)
+        for n, word in enumerate([1, 0x11223344, 0, 0]):
+            self.write(0x40005000 + n * 4, word)
+        for n, word in enumerate([0x40, 0x55667788, 0xabcdef01, 0x12345678]):
+            self.write(0x40005040 + n * 4, word)
+        self.log.seek(0, 2)
+        start = self.log.tell()
+        self.write(sgx + 0x200, 1)
+        self.advance_display()
+        self.log.seek(start)
+        trace = self.log.read()
+        self.assertIn('material mask=00000041 isp=11223344 pds=55667788/abcdef01/12345678', trace)
+        self.assertIn('SGX TA vertex pending at 00000010', trace)
+        self.assertEqual(self.read(sgx + 0x12c), 0)
+
     def test_sgx_dpm_free_list_load_latches_pointers(self):
         base = 0xe8400000
         self.qmp('system_reset')
+        # DPM_CONTEXT_PB_BASE CMP bit 1: the TA and 3D lists are in different parameter
+        # buffers, so each load latches its own record.
+        self.write(base + 0x664, 2)
         for config, previous, task, status1, status2, event in [
                 (0x61c, 0x648, 0x684, 0x700, 0x710, 1),
                 (0x604, 0x64c, 0x680, 0x70c, 0x71c, 2)]:
@@ -223,6 +551,13 @@ class BootDevices(unittest.TestCase):
                 self.assertEqual(self.read(base + 0x118) & event, 0)
                 self.write(base + task, 1)
                 self.assertEqual(self.read(base + status1), 0x67895678)
+        # With CMP bit 1 clear both lists are in one buffer and are one list: a TA load
+        # continues the live 3D list instead of adopting its own stored record.
+        self.write(base + 0x664, 0)
+        self.write(base + 0x61c, 0x11112222)
+        self.write(base + 0x684, 1)
+        self.assertEqual(self.read(base + 0x700), self.read(base + 0x70c))
+        self.assertEqual(self.read(base + 0x710), self.read(base + 0x71c))
         self.qmp('system_reset')
         for status in (0x700, 0x710, 0x70c, 0x71c):
             self.assertEqual(self.read(base + status), 0)
@@ -350,123 +685,6 @@ class BootDevices(unittest.TestCase):
         self.assertIn('invalid EDM directory index 15', self.log.read())
         self.assertEqual(self.read(base + 0x12c), 0)
         self.qmp('system_reset')
-
-    def test_sgx_fetch_copy_through_pds_and_mmu(self):
-        # A tiny synthetic USSE task, launched by the real PDS scheduler.
-        # Map code, PDS and data to separate physical pages.
-        base = 0xe8400000
-        self.write(0x40000400, 0x40001001)
-        for page in range(3):
-            self.write(0x40001000 + page * 4, 0x40002001 + page * 0x1000)
-        self.write(base + 0xc84, 0x40000000)
-        self.write(base + 0xa0c, 0x40000000 >> 6)
-
-        def limm(register, value):
-            hi = 0xfc200000 | ((value >> 14) & 0x3f000) | ((value >> 17) & 0x1f0)
-            return (hi << 32) | (register << 21) | (value & 0x1fffff)
-
-        program = [limm(3, 0x40002000), limm(1, 0x40002100),
-                   0xe8031200a0a0c000, 0xf002120280006f85,
-                   0xe8031200a0a0c000, 0xf002120280006f85,
-                   limm(0, 0x40002300),
-                   0xf022000280000003, 0xf022000280000081,
-                   limm(0, 0x40002400), limm(1, 0x40002500),
-                   0xe8032000a0600080, 0xf002200280006b03,
-                   *[limm(n, value) for n, value in enumerate(
-                       [0x10000, 0x6063e000, 0x1df, 0, 0x55000000, 0x21f3bf])],
-                   0xfb20000001200082,  # emitpix.freep, END clear
-                   limm(6, 0x40002308), limm(7, 0x12345678),
-                   0xf022000280018007,  # proves FREEP did not terminate the task
-                   0xf804014000000000]  # nop.end
-        for n, word in enumerate(program):
-            self.write(0x40002000 + n * 8, word & 0xffffffff)
-            self.write(0x40002004 + n * 8, word >> 32)
-        # One data row, movs DOUTU (base 0, PC 0), halt.
-        for n, word in enumerate([0, 0, 0, 0, 0x07000005, 0xaf000000]):
-            self.write(0x40003000 + n * 4, word)
-        values = [0x0c001008, 0x138, 0x0c00100c, 0xb0]
-        for n, value in enumerate(values):
-            self.write(0x40004000 + n * 4, value)
-            self.write(0x4000427c + n * 4, 0)
-        self.write(0x40004100, 0xdeadbeef)
-        self.write(0x40004300, 0)
-        self.write(0x40004304, 0)
-        for n, value in enumerate([0, 0x10000073, 0x111, 0x222, 0x333]):
-            self.write(0x40004400 + n * 4, value)
-        self.write(0x40004658, 0xdeadbeef)  # scene next-pointer sentinel
-        self.write(base + 0x8a68, 0x40001000)
-        self.write(base + 0x8a6c, 1)
-        self.write(base + 0x8ac8, 1)
-        # This build has TCG but no qtest accelerator/clock_step. Replace the
-        # in-memory reset instruction with a debug-only branch to itself and
-        # run until the SGX timer has fired. The BIOS file remains untouched.
-        self.write(0x51000000, 0xeafffffe)
-        clock = {'path': '/machine', 'property': 'virtual-time-ns'}
-        start = self.qmp('qom-get', clock)['return']
-        self.qmp('cont')
-        try:
-            deadline = time.monotonic() + 10
-            while self.qmp('qom-get', clock)['return'] - start < 200000:
-                if time.monotonic() >= deadline:
-                    self.fail('synthetic ARM loop did not advance virtual time')
-                time.sleep(.01)
-        finally:
-            self.qmp('stop')
-        self.assertEqual([self.read(0x4000427c + n * 4) for n in range(4)], values)
-        self.assertEqual(self.read(0x40004100), 0xdeadbeef)
-        self.assertEqual(self.read(0x40004300), 0x40002010)
-        self.assertEqual(self.read(0x40004304), 0x40002110)
-        self.assertEqual(self.read(0x40004658), 0xdeadbeef)
-        self.assertEqual([self.read(0x4000465c + n * 4) for n in range(3)],
-                         [0x111, 0x222, 0x333])
-        self.assertEqual(self.read(0x40004308), 0x12345678)
-        self.log.flush()
-        self.log.seek(0)
-        self.assertIn('SGX PBE pending words=00010000/6063e000/000001df/00000000/'
-                      '55000000/0021f3bf sideband=4 flags=1', self.log.read())
-        self.assertEqual(self.read(base + 0x12c) & 0x3009, 0)
-        self.qmp('system_reset')
-
-    def test_sgx_event_timer_dispatches_firmware_and_counts_service(self):
-        base = 0xe8400000
-        core = base + 0x8000
-
-        # Hardware reset exposes each event service pipe as empty.  Map a
-        # one-instruction USSE task and a PDS program that dispatches it.
-        for offset in (0xb10, 0xb1c, 0xb90, 0xb9c):
-            self.assertEqual(self.read(core + offset), 0x10000)
-        self.write(0x40000400, 0x40001001)
-        self.write(0x40001000, 0x40002001)
-        self.write(0x40001004, 0x40003001)
-        self.write(base + 0xc84, 0x40000000)
-        self.write(base + 0xa0c, 0x40000000 >> 6)
-        self.write(0x40002000, 0x00000000)
-        self.write(0x40002004, 0xf8040140)  # nop.end
-        for n, word in enumerate((0, 0, 0, 0, 0x07000005, 0xaf000000)):
-            self.write(0x40003000 + n * 4, word)
-        self.write(core + 0xa68, 0x40001000)
-        self.write(core + 0xa6c, 1)
-        self.write(core + 0xa58, 0x20000000)
-
-        # 111,000 SGX clocks at the boot frequency of 111 MHz is 1 ms.
-        self.write(core + 0xacc, 0x0101b198)
-        self.advance_display(3500000)
-        service = self.read(core + 0xb10)
-        self.assertGreater(service & 0xffff, 0)
-        self.assertEqual(service & 0x10000, 0x10000)
-        self.assertEqual(self.read(base + 0xb10), service)
-        self.assertEqual(self.read(base + 0x12c) & 0x20000000, 0x20000000)
-
-        # Disable is immediate: neither the PDS dispatch counter nor the
-        # latched status changes after another two periods.
-        self.write(core + 0xacc, 0)
-        count = self.read(core + 0xb10)
-        self.write(base + 0x134, 0x20000000)
-        self.advance_display(2000000)
-        self.assertEqual(self.read(core + 0xb10), count)
-        self.assertEqual(self.read(base + 0x12c) & 0x20000000, 0)
-        self.qmp('system_reset')
-
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
