@@ -343,6 +343,9 @@ def main():
                         help='qemu-system-arm executable (default: QEMU or local build)')
     parser.add_argument('--msif', type=Path,
                         help='optional memory-card image (default: MSIF)')
+    parser.add_argument('--uart1-socket', metavar='PATH',
+                        help='with --cp-emmc, also serve the Vita\'s UART1 on this Unix socket '
+                             'for input; uart1.log still gets the output')
     parser.add_argument('--cp-emmc', type=Path,
                         help='DevKit CP board eMMC from tools/mkcpemmc.py (default: CP_EMMC); adds '
                              'the CP board, logging its UART0-2 to cp-uart0.log..cp-uart2.log. Runs '
@@ -521,7 +524,10 @@ def main():
     if msif:
         msif = msif if msif.is_absolute() else root / msif
         msif = require_file(parser, msif, 'memory-card image', 'use --msif')
-        msif_drive = ['-drive', 'if=sd,index=2,format=raw,file=' + msif]
+        # A .qcow2 card is an overlay (qemu-img create -b card.img -F raw), so that
+        # runs to compare can start from the same card contents.
+        msif_format = 'qcow2' if str(msif).endswith('.qcow2') else 'raw'
+        msif_drive = ['-drive', f'if=sd,index=2,format={msif_format},file=' + str(msif)]
     cp_emmc = args.cp_emmc or (Path(os.environ['CP_EMMC']) if os.environ.get('CP_EMMC') else None)
     if cp_emmc:
         cp_emmc = cp_emmc if cp_emmc.is_absolute() else root / cp_emmc
@@ -666,9 +672,14 @@ def main():
                 # snapshot=on keeps the CP's writes out of the built image.  The
                 # Vita's UART1 (a DevKit's line to the CP, Linux's console=ttyS1)
                 # goes to uart1.log.
+                uart1 = ['-serial', f'file:{dest / "uart1.log"}']
+                if args.uart1_socket:
+                    # Also a socket to type into.
+                    uart1 = ['-chardev', f'socket,id=uart1,path={args.uart1_socket},server=on,'
+                                         f'wait=off,logfile={dest / "uart1.log"}',
+                             '-serial', 'chardev:uart1']
                 cp_args = ['-drive', f'if=sd,index=3,format=raw,snapshot=on,file={cp_emmc}',
-                           '-serial', f'file:{dest / "uart1.log"}',
-                           *(['-serial', 'null'] * 5)]
+                           *uart1, *(['-serial', 'null'] * 5)]
                 for index in range(3):
                     cp_args += ['-serial', f'file:{dest / f"cp-uart{index}.log"}']
             target_managers = []

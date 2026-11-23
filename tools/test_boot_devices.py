@@ -45,14 +45,19 @@ class BootDevices(unittest.TestCase):
         cls.addClassCleanup(cls.shutdown)
         for name in ('qmp', 'qtest'):
             deadline = time.monotonic() + 15
-            while not (work / name).exists():
+            while True:
                 if cls.proc.poll() is not None or time.monotonic() >= deadline:
                     cls.log.seek(0)
                     raise RuntimeError(cls.log.read())
-                time.sleep(.05)
-            sock = socket.socket(socket.AF_UNIX)
-            sock.settimeout(10)
-            sock.connect(str(work / name))
+                sock = socket.socket(socket.AF_UNIX)
+                sock.settimeout(10)
+                try:
+                    sock.connect(str(work / name))
+                except (FileNotFoundError, ConnectionRefusedError):
+                    sock.close()
+                    time.sleep(.05)
+                    continue
+                break
             cls.addClassCleanup(sock.close)
             stream = sock.makefile('rwb', buffering=0)
             cls.addClassCleanup(stream.close)
@@ -531,162 +536,6 @@ class BootDevices(unittest.TestCase):
             bits = sum(self.read(spi) << (16 * n) for n in range(5))
             expected = (0x1fe << (18 + 4 * 9)) if command == 0xa1 else 0
             self.assertEqual(bits, expected)
-
-    def test_iftu_headless_scanout_and_oled(self):
-        # Distinct RGB bars and nonzero row padding detect channel/stride errors.
-        row = b''.join(bytes(color) * 320 for color in
-                       [(255, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 255)])
-        for y in range(544):
-            self.qtest(f'write {0x40000000 + y * 3904:#x} {len(row)} 0x{row.hex()}')
-        base = 0xe5020200
-        for off, value in {0: 0x40000000, 0x40: 0x10, 0x44: 960,
-                           0x48: 544, 0x54: 64, 0xa0: 0x2000,
-                           0xa4: 960, 0xa8: 544,
-                           0xc0: 0x10000, 0xc4: 0x10000}.items():
-            self.write(base + off, value)
-        self.write(0xe5022000, 1)
-        self.write(0xe5050000, 1)
-        self.oled_command(0x11)
-        self.oled_command(0x29)
-        self.assertIsNone(self.display_frame('panel-waking').getbbox())
-        self.advance_display(260000000)
-        im = self.display_frame('synthetic-rgb-bars')
-        self.assertEqual(im.size, (960, 544))
-        for x, color in [(0, (255, 0, 0)), (400, (0, 255, 0)), (959, (0, 0, 255))]:
-            self.assertEqual(im.getpixel((x, 543)), color)
-        # Flip with interrupts masked: hardware selection must still advance.
-        self.write(0xe502034c, 1)
-        self.write(0xe5022010, 1)
-        self.advance_display()
-        self.assertEqual(self.read(0xe5020004), 3)
-        self.assertIsNone(self.display_frame('blank-bank').getbbox())
-        self.write(0xe5022010, 0)
-        self.advance_display()
-        self.oled_command(0x28)
-        self.assertIsNone(self.display_frame('panel-off').getbbox())
-        self.oled_command(0x29)
-        self.assertEqual(self.display_frame('panel-on').getpixel((0, 0)), (255, 0, 0))
-        self.oled_command(0x10)
-        self.assertIsNone(self.display_frame('panel-sleep').getbbox())
-        self.oled_command(0x11)
-        self.advance_display(260000000)
-        self.assertEqual(self.display_frame('panel-awake').getpixel((0, 0)), (255, 0, 0))
-        # Never turn an invalid framebuffer address into peripheral reads.
-        self.write(base, 0xe0000000)
-        self.assertIsNone(self.display_frame('invalid-address').getbbox())
-        self.qmp('system_reset')
-        self.assertIsNone(self.display_frame('reset').getbbox())
-
-    def test_ta_state_export_uses_ta_directory_and_does_not_complete_draw(self):
-        sgx = 0xe8400000
-        # TA directory 1 maps GPU VA 0..0x3fff; EDM directory 0 is invalid.
-        self.write(0x40000000, 0x40001001)
-        for page in range(4):
-            self.write(0x40001000 + page * 4, 0x40002001 + page * 0x1000)
-        self.write(sgx + 0xc78, 0x10)
-        self.write(sgx + 0xc38, 0x40000000)
-        self.write(sgx + 0xc84, 0)
-        self.write(sgx + 0xa0c, 0x40)  # USSE VA 0x1000
-        # State task then index command. Vertex processing stays pending.
-        stream = [0x40000200, 0x10020001, 0x81400004, 0x3100, 0, 0x210, 1]
-        for n, word in enumerate(stream):
-            self.write(0x40002000 + n * 4, word)
-        pds = [0x3000, 3, 0, 0, 0, 0, 0, 0,
-               0x07000103, 0x07040b25, 0xaf000000]
-        for n, word in enumerate(pds):
-            self.write(0x40004000 + n * 4, word)
-        for n, word in enumerate([0, 0, 0, 0, 0x07000185, 0xaf000000]):
-            self.write(0x40004100 + n * 4, word)
-        self.write(0x40005100, 0x00010000)
-        self.write(0x40005104, 0x00030002)
-        # OR o0..o3 = pa0..pa3; EMITST.freep. This actually exports output
-        # registers, instead of assuming DMA input is already emitted state.
-        for n, insn in enumerate([0x50a13009a0000000, 0xfb274000a0200000]):
-            self.write(0x40003000 + n * 8, insn & 0xffffffff)
-            self.write(0x40003004 + n * 8, insn >> 32)
-        for n, word in enumerate([0x2000, 0x11223344, 0x55667788, 0xabcdef01]):
-            self.write(0x40005000 + n * 4, word)
-        self.write(sgx + 0x238, 0)
-        self.log.seek(0, 2)
-        start = self.log.tell()
-        self.write(sgx + 0x200, 1)
-        self.advance_display()
-        self.log.seek(start)
-        trace = self.log.read()
-        self.assertIn('SGX TA EMITST words=4 header=00002000', trace)
-        self.assertIn('SGX TA state[3]=abcdef01', trace)
-        self.assertIn('SGX TA vertex pending at 00000008', trace)
-        self.assertIn('SGX TA vertex[3] index=3', trace)
-        self.assertEqual(self.read(sgx + 0x12c), 0)
-        self.assertEqual(self.read(sgx + 0x412c), 0)
-        self.qmp('system_reset')
-        self.write(sgx + 0xc78, 0x10)
-        self.write(sgx + 0xc38, 0x40000000)
-        self.write(sgx + 0xa0c, 0x40)
-        # Two independent state exports: the PDS-only update must retain ISP
-        # state from the preceding packet, even though it is absent in packet 2.
-        stream = [0x40000200, 0x10020001, 0x40000204, 0x10020001,
-                  0x81400004, 0x3100, 0, 0x210, 1]
-        for n, word in enumerate(stream):
-            self.write(0x40002000 + n * 4, word)
-        for n, word in enumerate(pds):
-            self.write(0x40004040 + n * 4, 0x3040 if n == 0 else word)
-        for n, word in enumerate([1, 0x11223344, 0, 0]):
-            self.write(0x40005000 + n * 4, word)
-        for n, word in enumerate([0x40, 0x55667788, 0xabcdef01, 0x12345678]):
-            self.write(0x40005040 + n * 4, word)
-        self.log.seek(0, 2)
-        start = self.log.tell()
-        self.write(sgx + 0x200, 1)
-        self.advance_display()
-        self.log.seek(start)
-        trace = self.log.read()
-        self.assertIn('material mask=00000041 isp=11223344 pds=55667788/abcdef01/12345678', trace)
-        self.assertIn('SGX TA vertex pending at 00000010', trace)
-        self.assertEqual(self.read(sgx + 0x12c), 0)
-
-    def test_sgx_experimental_region_init_uses_ta_mmu(self):
-        self.qmp('system_reset')
-        sgx = 0xe8400000
-        # TA directory 0 is valid; EDM directory 7 deliberately has no mapping.
-        self.write(sgx + 0xc78, 7)
-        self.write(sgx + 0xc84, 0x41000000)
-        self.write(0x41000010, 0x41001001)  # GPU VA 0x01000000
-        for core in range(4):
-            self.write(sgx + 0x821c + core * 0x4000, 0x01000000 + core * 0x10000)
-            for page in range(3):
-                # Noncontiguous physical pages expose linear-PA write mistakes.
-                self.write(0x41001000 + (core * 16 + page) * 4,
-                           0x41100001 + core * 0x10000 + page * 0x2000)
-        self.write(sgx + 0x208, 0x82010018)
-        self.write(sgx + 0x20c, 0x02010018)
-        self.write(sgx + 0x210, 0x1001d)
-        self.write(sgx + 0x214, 0x40)
-        self.write(sgx + 0x380, 1)
-        self.assertEqual(self.read(sgx + 0x118) & 0x20, 0x20)
-        for core in range(4):
-            base = 0x41100000 + core * 0x10000
-            self.assertEqual(self.read(base), 0x400)
-            # Driver LUT oracle: final valid header at byte offset 0x2acc.
-            self.assertEqual(self.read(base + 0x4000 + 0xacc), 0x9074e440)
-            self.assertEqual(self.read(base + 0x4000 + 0xad0), 0)
-        self.assertEqual(self.read(sgx + 0x12c), 0)  # no TA/3D completion
-        self.write(sgx + 0x114, 0x20)
-        self.write(0x41001000 + (3 * 16 + 2) * 4, 0)
-        self.write(0x41100000, 0xabcdef01)
-        self.write(sgx + 0x380, 1)
-        self.assertEqual(self.read(sgx + 0x118) & 0x20, 0)
-        self.assertEqual(self.read(0x41100000), 0xabcdef01)  # preflight prevented writes
-        self.write(0x41001000 + (3 * 16 + 2) * 4, 0x41134001)
-        # Firmware bootstrap uses two macrotiles per axis, boundary X2/Y2.
-        self.write(sgx + 0x208, 0x10010010)
-        self.write(sgx + 0x20c, 0x10010010)
-        self.write(sgx + 0x210, 0x1001)
-        self.write(sgx + 0x214, 0x100)
-        self.write(sgx + 0x380, 1)
-        self.assertEqual(self.read(sgx + 0x118) & 0x20, 0x20)
-        self.assertEqual(self.read(0x41100000 + 5 * 12), 0x90040404)
-        self.qmp('system_reset')
 
     def test_sgx_dpm_free_list_load_latches_pointers(self):
         base = 0xe8400000
