@@ -1,3 +1,6 @@
 [submodule "qemu"]
 	path = qemu
 	url = https://github.com/Grarak/qemu.git
+[submodule "psp2-tooling"]
+	path = psp2-tooling
+	url = https://github.com/Grarak/psp2-tooling.git
