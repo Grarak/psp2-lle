@@ -246,6 +246,7 @@ def main():
                     help='decrypted firmware root (default: FW_ROOT)')
     ap.add_argument('--out', default='build/emmc.img')
     ap.add_argument('--build', default='build/emmc')
+    ap.add_argument('--sa0-image', help='explicit factory sa0 FAT image when the PUP omits it')
     ap.add_argument('--size-mb', type=int, default=1024,
                     help='QEMU wants a power of two up to 2048')
     ap.add_argument('--os0-mb', type=int, default=32)
@@ -278,7 +279,9 @@ def main():
     os.makedirs(vd0_stage)
     images['vd0'] = os.path.join(a.build, 'vd0.fat16')
     make_fat16(images['vd0'], a.vd0_mb << 20, vd0_stage, 'vd0')
-    images['sa0'] = os.path.join(a.firmware, 'PUP_dec', 'sa0.bin')
+    images['sa0'] = a.sa0_image or os.path.join(a.firmware, 'PUP_dec', 'sa0.bin')
+    if not os.path.isfile(images['sa0']):
+        sys.exit('sa0 is factory data not supplied by this PUP; provide --sa0-image')
 
     total_sectors = (a.size_mb << 20) // SECTOR
     # Offsets follow enso_ex/psdevwiki: idstorage @0x200, SLB2 @0x4000 (two 0x2000-sector copies),

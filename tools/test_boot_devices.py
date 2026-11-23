@@ -34,8 +34,8 @@ class BootDevices(unittest.TestCase):
         cls.addClassCleanup(cls.log.close)
         cls.proc = subprocess.Popen([
             os.environ.get('QEMU', str(ROOT / 'qemu/build/qemu-system-arm')),
-            '-M', 'psp2', '-smp', '4',
-            '-bios', os.environ.get('BIOS', str(Path(os.environ.get('FW_ROOT', Path.home() / 'psvita-devkit-3.65')) / 'SLB2_dec/nsbl.bin')),
+            '-M', getattr(cls, 'machine', 'psp2') + getattr(cls, 'machine_props', ''), '-smp', '4',
+            '-bios', BIOS,
             '-S', '-display', 'none', '-serial', 'null', '-accel', 'tcg,thread=single',
             '-icount', 'shift=0,sleep=off', '-d', 'guest_errors',
             '-drive', f'if=sd,index=2,format=raw,file={card}',
