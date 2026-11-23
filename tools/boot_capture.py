@@ -351,14 +351,27 @@ def main():
                         help="connect the CP board's USB link to a DECI4p listener at PATH "
                              'instead of the Target Manager stand-in; QEMU reconnects until one '
                              'listens')
-    parser.add_argument('--cp-console', action='store_true',
-                        help='debugging only: build and load tools/cp_console_plugin.c, so the CP '
-                             "board's NBL, kernel and init print to cp-uart0.log (the firmware "
-                             'sets console=ttynull); needs --cp-emmc')
+    parser.add_argument('--usb-host-socket', type=Path, metavar='PATH',
+                        help="connect the Vita's own USB link (host0:'s) to a DECI4p listener at "
+                             'PATH instead of the Target Manager stand-in; QEMU reconnects until '
+                             'one listens')
     parser.add_argument('--host0', type=Path, metavar='DIR',
-                        help='serve DIR as host0: through the CP board: QEMU\'s HLE USB host '
-                             'carries the board\'s USB gadget to tools/deci4p_host.py, a stand-in '
-                             'for the PC\'s Target Manager (packets in deci4p.log); needs --cp-emmc')
+                        help='serve DIR as host0:. QEMU\'s HLE USB host on the Vita\'s own USB port '
+                             'carries SceDbgUsb\'s DECI4p stream to psp2-tooling\'s deci4p_host.py, a stand-in '
+                             'for the PC\'s Target Manager (packets in deci4p.log). With --cp-emmc a '
+                             'second stand-in answers the CP board\'s USB port (deci4p-cp.log)')
+    parser.add_argument('--host0-usb-ip', metavar='ADDR',
+                        help="offer the Vita's own USB port over USB/IP at ADDR, such as "
+                             'tcp:127.0.0.1:3240, instead of carrying it on a chardev. QEMU '
+                             "exports the enumerated device, this machine's kernel imports it "
+                             "with 'usbip attach', and psp2-tooling's deci4p_host.py --usb then drives it "
+                             'through the host USB stack, as a PC drives a real DevKit. Needs '
+                             '--host0, and starts no stand-in for that link')
+    parser.add_argument('--multi-usb-ip', metavar='ADDR',
+                        help="offer the multi-connector's USB port (bus 2, where Linux's vita-udc "
+                             'runs its adb and MTP gadget) over USB/IP at ADDR, such as '
+                             "tcp:127.0.0.1:3240, while --host0's DECI link stays on the DevKit "
+                             "port; attach it with 'sudo usbip attach -r 127.0.0.1 -b 1-2'")
     renderer_group = parser.add_mutually_exclusive_group()
     renderer_group.add_argument('--renderer', dest='renderer_mode', action='store_const',
                                 const='window', help='show the display in an SDL window (default)')
@@ -492,11 +505,19 @@ def main():
             parser.error('the CP eMMC path must not contain commas')
     host0 = None
     if args.host0:
-        if not cp_emmc:
-            parser.error('--host0 needs --cp-emmc')
         host0 = (args.host0 if args.host0.is_absolute() else Path.cwd() / args.host0).resolve()
         if not host0.is_dir():
             parser.error(f'{host0} is not a directory')
+    if args.multi_usb_ip:
+        if args.host0_usb_ip:
+            parser.error('--multi-usb-ip and --host0-usb-ip both need the one USB/IP export')
+        if ',' in args.multi_usb_ip:
+            parser.error('--multi-usb-ip must not contain a comma')
+    if args.host0_usb_ip:
+        if not host0:
+            parser.error('--host0-usb-ip needs --host0')
+        if ',' in args.host0_usb_ip:
+            parser.error('--host0-usb-ip must not contain a comma')
     if (args.save_at_uart or args.loadvm) and not args.snapshot_disk:
         parser.error('--save-at-uart and --loadvm need --snapshot-disk')
     if bool(args.save_at_uart) != bool(args.snapshot):
@@ -602,23 +623,56 @@ def main():
                            *(['-serial', 'null'] * 5)]
                 for index in range(3):
                     cp_args += ['-serial', f'file:{dest / f"cp-uart{index}.log"}']
-            target_manager = None
+            target_managers = []
+            if args.multi_usb_ip:
+                machine += ',usb-ip=' + args.multi_usb_ip + ',usb-ip-bus=2'
+                host = args.multi_usb_ip.rpartition(':')[0].removeprefix('tcp:')
+                print(f'{dest.name}: once the gadget is up on bus 2, run\n'
+                      f'    sudo usbip attach -r {host or "127.0.0.1"} -b 1-2', flush=True)
             if host0:
-                # The stand-in listens first; QEMU connects to it as a client.
-                usb_socket = Path(tmp) / 'cp-usb.sock'
-                with open(dest / 'deci4p-host.log', 'w') as host_log:
-                    target_manager = subprocess.Popen(
-                        [sys.executable, str(root / 'tools/deci4p_host.py'), '--socket', str(usb_socket),
-                         '--log-dir', str(dest), '--host0', str(host0)],
-                        stdout=host_log, stderr=subprocess.STDOUT)
-                deadline = time.monotonic() + 10
-                while not usb_socket.exists():
-                    if target_manager.poll() is not None or time.monotonic() >= deadline:
-                        stop_process(target_manager)
-                        raise RuntimeError(f'deci4p_host.py did not start; see {dest / "deci4p-host.log"}')
-                    time.sleep(0.05)
-                cp_args += ['-chardev', f'socket,id=cp-usb,path={usb_socket},reconnect-ms=100']
-                machine += ',cp-usb=cp-usb'
+                # The PC's cables: the Vita's own USB port, which carries host0:, and the CP
+                # board's USB port when the board runs.  Each stand-in listens first; QEMU
+                # connects to it as a client.
+                links = [] if args.usb_host_socket else [('usb-host', 'deci4p.log', '0xa100')]
+                if cp_emmc and not args.cp_usb_socket:
+                    links.append(('cp-usb', 'deci4p-cp.log', '0xa000'))
+                if args.host0_usb_ip:
+                    # The Vita's own port goes to this machine's kernel instead of a
+                    # chardev, so its Target Manager is started by hand once the device
+                    # has enumerated and usbip attach has imported it.
+                    machine += ',usb-ip=' + args.host0_usb_ip
+                    links = links[1:]
+                    host, _, port = args.host0_usb_ip.rpartition(':')
+                    print(f'{dest.name}: once the UART shows the USB port up, run\n'
+                          f'    sudo usbip attach -r {host.removeprefix("tcp:") or "127.0.0.1"} '
+                          f'-b 1-2\n'
+                          f'    {sys.executable} {DECI4P_HOST} --usb '
+                          f'--log-dir {dest} --host0 {host0} '
+                          f'--control {dest / "deci4p-input.sock"}', flush=True)
+                for chardev, log_name, vita_node in links:
+                    socket_path = Path(tmp) / f'{chardev}.sock'
+                    host_log_path = dest / f'{Path(log_name).stem}-host.log'
+                    # Buttons and touches go in here; tools/psp2_input.py is the client.
+                    control_path = dest / f'{Path(log_name).stem}-input.sock'
+                    with open(host_log_path, 'w') as host_log:
+                        target_managers.append(subprocess.Popen(
+                            [sys.executable, str(DECI4P_HOST), '--socket', str(socket_path),
+                             '--log-dir', str(dest), '--log-name', log_name, '--vita-node', vita_node,
+                             '--control', str(control_path), '--host0', str(host0)],
+                            stdout=host_log, stderr=subprocess.STDOUT))
+                    deadline = time.monotonic() + 10
+                    while not socket_path.exists():
+                        if target_managers[-1].poll() is not None or time.monotonic() >= deadline:
+                            for manager in target_managers:
+                                stop_process(manager)
+                            raise RuntimeError(f'deci4p_host.py did not start; see {host_log_path}')
+                        time.sleep(0.05)
+                    cp_args += ['-chardev', f'socket,id={chardev},path={socket_path},reconnect-ms=100']
+                    machine += f',{chardev}={chardev}'
+            if args.usb_host_socket:
+                cp_args += ['-chardev', f'socket,id=usb-host,path={args.usb_host_socket.resolve()},'
+                                        'reconnect-ms=100']
+                machine += ',usb-host=usb-host'
             if cp_emmc and args.cp_usb_socket:
                 cp_args += ['-chardev', f'socket,id=cp-usb,path={args.cp_usb_socket.resolve()},'
                                         'reconnect-ms=100']
@@ -714,7 +768,8 @@ def main():
             except BaseException:
                 if video is not None:
                     video.finish(None)
-                stop_process(target_manager)
+                for manager in target_managers:
+                    stop_process(manager)
                 raise
             logs.launched()
             if video is not None:
@@ -993,7 +1048,8 @@ def main():
                 raise
             finally:
                 stop_process(proc)
-                stop_process(target_manager)
+                for manager in target_managers:
+                    stop_process(manager)
                 if video is not None:
                     summary = video.finish(final_virtual_ns)
                     result_path = dest / 'result.json'
