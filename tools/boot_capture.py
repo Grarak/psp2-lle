@@ -25,6 +25,7 @@ import time
 
 from capture_logs import CaptureLogs
 from frame_video import FrameVideo, find_ffmpeg
+from shell_unlock import ShellUnlock
 
 # psp2-tooling's Target Manager stand-in serves host0:, input and launches on the DECI4p links.
 DECI4P_HOST = Path(__file__).resolve().parent.parent / 'psp2-tooling/devkit/deci4p_host.py'
@@ -233,6 +234,101 @@ def snapshot_identity(qemu, bios, base_disk, machine, extra):
     return result
 
 
+# SceCtrl button bits the psp2 machine's Syscon controls replies can report (--press).
+PRESS_BUTTONS = {
+    'select': 0x1, 'start': 0x8, 'up': 0x10, 'right': 0x20, 'down': 0x40, 'left': 0x80,
+    'l': 0x400, 'r': 0x800, 'triangle': 0x1000, 'circle': 0x2000, 'cross': 0x4000,
+    'square': 0x8000, 'ps': 0x10000, 'volup': 0x100000, 'voldown': 0x200000,
+    'power': 0x40000000,
+}
+
+
+def press_schedule(presses, parser):
+    """The machine's syscon-input schedule for --press BUTTON@SECONDS[:HOLD] options."""
+    events = []
+    for press in presses:
+        match = re.fullmatch(r'([a-z]+)@(\d+(?:\.\d+)?)(?::(\d+(?:\.\d+)?))?', press)
+        if not match or match.group(1) not in PRESS_BUTTONS:
+            parser.error(f'invalid --press {press!r}: expected BUTTON@SECONDS[:HOLD], BUTTON one of '
+                         + ', '.join(PRESS_BUTTONS))
+        bit = PRESS_BUTTONS[match.group(1)]
+        start = float(match.group(2))
+        hold = float(match.group(3) or 0.5)
+        if hold <= 0:
+            parser.error(f'--press {press!r}: HOLD must be positive')
+        events += [(start, False, bit), (start + hold, True, bit)]
+    held, steps = {}, {}
+    # At equal times releases apply before presses.
+    for when, release, bit in sorted(events, key=lambda event: (event[0], not event[1])):
+        held[bit] = held.get(bit, 0) + (-1 if release else 1)
+        steps[when] = sum(b for b, count in held.items() if count > 0)
+    return ';'.join(f'{when:.9g}:{mask:#x}' for when, mask in steps.items())
+
+
+def input_at_schedule(specs, parser):
+    """Timed Target Manager input for --input-at SECONDS:COMMAND options.
+
+    COMMAND is a psp2-tooling/devkit/psp2_input.py line (touch X Y, untouch, press BUTTONS [HOLD] ...),
+    sent over the Vita USB link's control socket, so it reaches SceCtrl and SceTouch as
+    CTRLP packets. SECONDS is guest time; commands sharing a second keep their order.
+    """
+    commands = []
+    for spec in specs:
+        when, _, command_line = spec.partition(':')
+        if not command_line.strip() or not re.fullmatch(r'\d+(?:\.\d+)?', when):
+            parser.error(f'invalid --input-at {spec!r}: expected SECONDS:COMMAND')
+        commands.append((float(when), command_line.strip()))
+    return sorted(commands, key=lambda item: item[0])
+
+
+def touch_schedule(touches, drags, parser):
+    """The machine's syscon-touch schedule for --touch and --drag options.
+
+    Coordinates are screen pixels, 0..959 by 0..543.  The front panel's active area is
+    exactly twice that, the units SceTouch's report decoder clamps a Syscon report to,
+    so each coordinate is doubled on the way out.
+    """
+    steps = []
+    for touch in touches:
+        match = re.fullmatch(r'(\d+),(\d+)@(\d+(?:\.\d+)?)(?::(\d+(?:\.\d+)?))?', touch)
+        if not match:
+            parser.error(f'invalid --touch {touch!r}: expected X,Y@SECONDS[:HOLD]')
+        x, y = int(match.group(1)), int(match.group(2))
+        if x >= 960 or y >= 544:
+            parser.error(f'--touch {touch!r}: X must be under 960 and Y under 544')
+        start = float(match.group(3))
+        hold = float(match.group(4) or 0.5)
+        if hold <= 0:
+            parser.error(f'--touch {touch!r}: HOLD must be positive')
+        # '/' separates the coordinates because -M keeps the comma for its parameters.
+        steps += [(start, f'{x * 2}/{y * 2}'), (start + hold, 'none')]
+    for drag in drags:
+        match = re.fullmatch(r'(\d+),(\d+):(\d+),(\d+)@(\d+(?:\.\d+)?)(?::(\d+(?:\.\d+)?))?', drag)
+        if not match:
+            parser.error(f'invalid --drag {drag!r}: expected X1,Y1:X2,Y2@SECONDS[:DURATION]')
+        x1, y1, x2, y2 = (int(match.group(index)) for index in range(1, 5))
+        if max(x1, x2) >= 960 or max(y1, y2) >= 544:
+            parser.error(f'--drag {drag!r}: X must be under 960 and Y under 544')
+        start = float(match.group(5))
+        duration = float(match.group(6) or 0.5)
+        if duration <= 0:
+            parser.error(f'--drag {drag!r}: DURATION must be positive')
+        # A finger sliding across the glass: one contact that moves, lifted at the end.
+        points = 24
+        for point in range(points):
+            fraction = point / (points - 1)
+            steps.append((start + duration * fraction,
+                          f'{round(x1 + (x2 - x1) * fraction) * 2}/'
+                          f'{round(y1 + (y2 - y1) * fraction) * 2}'))
+        steps.append((start + duration + 0.001, 'none'))
+    # At equal times a lift applies before the next contact.
+    steps.sort(key=lambda step: (step[0], step[1] != 'none'))
+    for (_, point), (_, following) in zip(steps, steps[1:]):
+        if point == 'none' and following == 'none':
+            parser.error('--touch and --drag must not overlap: a report carries one contact')
+    return ';'.join(f'{time:.9g}:{point}' for time, point in steps)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--attempts', type=int, default=1)
@@ -298,6 +394,24 @@ def main():
     parser.add_argument('--final-memory', action='append', default=[], metavar='CPU:REG:WORDS',
                         help='at the end, dump WORDS words of guest virtual memory at register REG '
                              '(R00..R15) of CPU, e.g. 3:R13:128 for a kernel stack (final-monitor.txt)')
+    parser.add_argument('--press', action='append', default=[], metavar='BUTTON@SECONDS[:HOLD]',
+                        help='hold a button from this guest second for HOLD seconds (default 0.5) '
+                             'through the Syscon HLE controls (repeatable); BUTTON is one of '
+                             + ', '.join(PRESS_BUTTONS))
+    parser.add_argument('--unlock-after-shell', type=float,
+                        help='send an ordinary corner drag and notice tap after Shell-ready plus '
+                             'this many guest seconds; uses QMP touch, not a firmware patch')
+    parser.add_argument('--touch', action='append', default=[], metavar='X,Y@SECONDS[:HOLD]',
+                        help='place a front panel contact at screen pixel X,Y from this guest '
+                             'second for HOLD seconds (default 0.5) through the Syscon HLE '
+                             'front panel reports (repeatable, one contact at a time)')
+    parser.add_argument('--drag', action='append', default=[], metavar='X1,Y1:X2,Y2@SECONDS[:DURATION]',
+                        help='slide one contact from X1,Y1 to X2,Y2 over DURATION seconds '
+                             '(default 0.5) from this guest second, then lift (repeatable)')
+    parser.add_argument('--input-at', action='append', default=[], metavar='SECONDS:COMMAND',
+                        help='send this Target Manager input command (psp2-tooling/devkit/psp2_input.py syntax, '
+                             'e.g. "170:touch 480 400", "171:untouch", "180:press cross 1") once '
+                             'this guest second is reached, into input-at.txt (repeatable)')
     parser.add_argument('qemu_args', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.attempts < 1 or any(not math.isfinite(value) or value <= 0
@@ -309,6 +423,16 @@ def main():
         parser.error('after-uart-seconds requires until-uart and must be nonnegative')
     if args.guest_seconds is not None and (not math.isfinite(args.guest_seconds) or args.guest_seconds <= 0):
         parser.error('guest-seconds must be positive')
+    input_schedule = press_schedule(args.press, parser)
+    if args.unlock_after_shell is not None:
+        if args.touch or args.drag or args.input_at:
+            parser.error('--unlock-after-shell cannot be combined with scheduled touch/drag/input-at')
+        try:
+            ShellUnlock(args.unlock_after_shell)
+        except ValueError as error:
+            parser.error(str(error))
+    contact_schedule = touch_schedule(args.touch, args.drag, parser)
+    input_commands = input_at_schedule(args.input_at, parser)
     try:
         until = re.compile(args.until_uart) if args.until_uart else None
     except re.error as exc:
@@ -421,6 +545,34 @@ def main():
                 if msif:
                     require_removable_card_nvs(parser, nvs)
                 machine += ',syscon-nvs=' + nvs
+            if args.msif_ecdsa_root:
+                msif_root = (args.msif_ecdsa_root if args.msif_ecdsa_root.is_absolute()
+                             else root / args.msif_ecdsa_root).resolve()
+                if not msif_root.exists():
+                    parser.error(f'--msif-ecdsa-root {msif_root} does not exist '
+                                 '(tools/mkmsif.py writes build/msif-root/root_table.bin)')
+                machine += ',msif-ecdsa-root=' + str(msif_root)
+            if args.msif_auth:
+                if args.msif_ecdsa_root:
+                    parser.error('--msif-auth and --msif-ecdsa-root are mutually exclusive')
+                auth_dir = (args.msif_auth if args.msif_auth.is_absolute()
+                            else root / args.msif_auth).resolve()
+                auth_files = {
+                    'msif-ecdsa-root': auth_dir / 'root_table.bin',
+                    'msif-media-key': auth_dir / 'media_key.bin',
+                    'msif-auth-key': auth_dir / 'card_auth_key.bin',
+                    'msif-card-certificate': auth_dir / 'card_certificate.bin',
+                }
+                for prop, path in auth_files.items():
+                    if not path.is_file():
+                        parser.error(f'--msif-auth requires {path}')
+                    if ',' in str(path):
+                        parser.error(f'--msif-auth path must not contain commas: {path}')
+                    machine += f',{prop}={path}'
+            if input_schedule:
+                machine += ',syscon-input=' + input_schedule
+            if contact_schedule:
+                machine += ',syscon-touch=' + contact_schedule
             audio = args.audio or ('pipewire' if args.renderer_mode == 'window' else 'none')
             audio_args = []
             if audio != 'none' and '-audiodev' not in run_extra:
@@ -597,6 +749,9 @@ def main():
                         virtual_elapsed = None
                         stop_reason = None
                         try:
+                            pending_inputs, input_outputs = list(input_commands), []
+                            shell_unlock = (ShellUnlock(args.unlock_after_shell)
+                                            if args.unlock_after_shell is not None else None)
                             while True:
                                 iteration_started = time.monotonic()
                                 elapsed = iteration_started - started
@@ -616,6 +771,28 @@ def main():
                                 elif matched_at is not None and elapsed - matched_at >= args.after_uart_seconds:
                                     stop_reason = 'uart-milestone-reached'
                                 done = stop_reason is not None
+                                if shell_unlock is not None and not done:
+                                    if virtual_elapsed is None:
+                                        raise RuntimeError('Shell input requires the virtual clock')
+                                    events = shell_unlock.advance(uart, virtual_elapsed)
+                                    if events is not None:
+                                        qmp('input-send-event', {'events': events})
+                                    write_json(dest / 'shell-unlock.json', shell_unlock.report())
+                                input_clock = virtual_elapsed if virtual_elapsed is not None else elapsed
+                                while pending_inputs and not done and input_clock >= pending_inputs[0][0]:
+                                    when, command_line = pending_inputs.pop(0)
+                                    if vita_control_path is None:
+                                        raise RuntimeError('--input-at needs the Vita USB control socket')
+                                    try:
+                                        with socket.socket(socket.AF_UNIX) as control:
+                                            control.connect(str(vita_control_path))
+                                            control.sendall((command_line + '\n').encode())
+                                            reply = control.recv(0x1000).decode('utf-8', 'replace').strip()
+                                    except OSError as error:
+                                        reply = f'failed: {error}'
+                                    input_outputs.append(f'guest {input_clock:.1f}s host {elapsed:.1f}s '
+                                                         f'(scheduled {when:g}s) {command_line} -> {reply}')
+                                    (dest / 'input-at.txt').write_text('\n'.join(input_outputs) + '\n')
                                 if elapsed >= next_report or done:
                                     # LRT5 is the firmware's system timer. Reads are
                                     # non-destructive; unlike GIC MMIO, safe via HMP.
@@ -655,6 +832,8 @@ def main():
                                 if done:
                                     break
                                 delay = 0.5
+                                if shell_unlock is not None and shell_unlock.next_at is not None:
+                                    delay = min(delay, max(0.01, shell_unlock.next_at - virtual_elapsed))
                                 if args.seconds is not None:
                                     delay = min(delay, max(0.01, args.seconds - elapsed))
                                 time.sleep(delay)
