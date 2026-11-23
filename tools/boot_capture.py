@@ -20,6 +20,7 @@ from pathlib import Path
 import re
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -136,18 +137,6 @@ def require_removable_card_nvs(parser, path):
         parser.error(f'{path}: memory-card emulation is enabled; --msif must mount ux0: from '
                      'the removable card (use a QAF directory generated without '
                      '--internal-storage)')
-
-
-def binary_contains(path, marker):
-    """Check a capability marker without loading the large QEMU binary at once."""
-    overlap = b''
-    with Path(path).open('rb') as source:
-        for block in iter(lambda: source.read(1024 * 1024), b''):
-            data = overlap + block
-            if marker in data:
-                return True
-            overlap = data[-max(0, len(marker) - 1):]
-    return False
 
 
 def require_firmware(parser, value, description):
@@ -354,6 +343,22 @@ def main():
                         help='qemu-system-arm executable (default: QEMU or local build)')
     parser.add_argument('--msif', type=Path,
                         help='optional memory-card image (default: MSIF)')
+    parser.add_argument('--cp-emmc', type=Path,
+                        help='DevKit CP board eMMC from tools/mkcpemmc.py (default: CP_EMMC); adds '
+                             'the CP board, logging its UART0-2 to cp-uart0.log..cp-uart2.log. Runs '
+                             'do not write to the image')
+    parser.add_argument('--cp-usb-socket', type=Path, metavar='PATH',
+                        help="connect the CP board's USB link to a DECI4p listener at PATH "
+                             'instead of the Target Manager stand-in; QEMU reconnects until one '
+                             'listens')
+    parser.add_argument('--cp-console', action='store_true',
+                        help='debugging only: build and load tools/cp_console_plugin.c, so the CP '
+                             "board's NBL, kernel and init print to cp-uart0.log (the firmware "
+                             'sets console=ttynull); needs --cp-emmc')
+    parser.add_argument('--host0', type=Path, metavar='DIR',
+                        help='serve DIR as host0: through the CP board: QEMU\'s HLE USB host '
+                             'carries the board\'s USB gadget to tools/deci4p_host.py, a stand-in '
+                             'for the PC\'s Target Manager (packets in deci4p.log); needs --cp-emmc')
     renderer_group = parser.add_mutually_exclusive_group()
     renderer_group.add_argument('--renderer', dest='renderer_mode', action='store_const',
                                 const='window', help='show the display in an SDL window (default)')
@@ -479,6 +484,19 @@ def main():
         msif = msif if msif.is_absolute() else root / msif
         msif = require_file(parser, msif, 'memory-card image', 'use --msif')
         msif_drive = ['-drive', 'if=sd,index=2,format=raw,file=' + msif]
+    cp_emmc = args.cp_emmc or (Path(os.environ['CP_EMMC']) if os.environ.get('CP_EMMC') else None)
+    if cp_emmc:
+        cp_emmc = cp_emmc if cp_emmc.is_absolute() else root / cp_emmc
+        cp_emmc = require_file(parser, cp_emmc, 'CP eMMC image', 'run tools/mkcpemmc.py')
+        if ',' in cp_emmc:
+            parser.error('the CP eMMC path must not contain commas')
+    host0 = None
+    if args.host0:
+        if not cp_emmc:
+            parser.error('--host0 needs --cp-emmc')
+        host0 = (args.host0 if args.host0.is_absolute() else Path.cwd() / args.host0).resolve()
+        if not host0.is_dir():
+            parser.error(f'{host0} is not a directory')
     if (args.save_at_uart or args.loadvm) and not args.snapshot_disk:
         parser.error('--save-at-uart and --loadvm need --snapshot-disk')
     if bool(args.save_at_uart) != bool(args.snapshot):
@@ -573,6 +591,63 @@ def main():
                 machine += ',syscon-input=' + input_schedule
             if contact_schedule:
                 machine += ',syscon-touch=' + contact_schedule
+            cp_args = []
+            if cp_emmc:
+                # The CP board's UARTs take the serial ports after the Vita's seven.
+                # snapshot=on keeps the CP's writes out of the built image.  The
+                # Vita's UART1 (a DevKit's line to the CP, Linux's console=ttyS1)
+                # goes to uart1.log.
+                cp_args = ['-drive', f'if=sd,index=3,format=raw,snapshot=on,file={cp_emmc}',
+                           '-serial', f'file:{dest / "uart1.log"}',
+                           *(['-serial', 'null'] * 5)]
+                for index in range(3):
+                    cp_args += ['-serial', f'file:{dest / f"cp-uart{index}.log"}']
+            target_manager = None
+            if host0:
+                # The stand-in listens first; QEMU connects to it as a client.
+                usb_socket = Path(tmp) / 'cp-usb.sock'
+                with open(dest / 'deci4p-host.log', 'w') as host_log:
+                    target_manager = subprocess.Popen(
+                        [sys.executable, str(root / 'tools/deci4p_host.py'), '--socket', str(usb_socket),
+                         '--log-dir', str(dest), '--host0', str(host0)],
+                        stdout=host_log, stderr=subprocess.STDOUT)
+                deadline = time.monotonic() + 10
+                while not usb_socket.exists():
+                    if target_manager.poll() is not None or time.monotonic() >= deadline:
+                        stop_process(target_manager)
+                        raise RuntimeError(f'deci4p_host.py did not start; see {dest / "deci4p-host.log"}')
+                    time.sleep(0.05)
+                cp_args += ['-chardev', f'socket,id=cp-usb,path={usb_socket},reconnect-ms=100']
+                machine += ',cp-usb=cp-usb'
+            if cp_emmc and args.cp_usb_socket:
+                cp_args += ['-chardev', f'socket,id=cp-usb,path={args.cp_usb_socket.resolve()},'
+                                        'reconnect-ms=100']
+                machine += ',cp-usb=cp-usb'
+            if args.sgx_renderer == 'vulkan':
+                machine += ',sgx-renderer=vulkan'
+            if args.no_slc:
+                machine += ',sgx-slc=off'
+            for prop, path in (('camera-front', args.camera_front),
+                               ('camera-back', args.camera_back)):
+                if path:
+                    path = path.resolve()
+                    if ',' in str(path):
+                        parser.error(f'--{prop} path must not contain commas')
+                    machine += f',{prop}={path}'
+            video = None
+            ffmpeg = None if args.no_video else find_ffmpeg()
+            if not args.no_video and ffmpeg is None:
+                print('warning: no ffmpeg with libx264 (install imageio-ffmpeg into .venv); '
+                      'recording no video', flush=True)
+            if ffmpeg is not None:
+                # QEMU streams the IFTU0 scanout and every SGX render; the encoder
+                # thread turns them into constant-rate videos on the guest clock.
+                video = FrameVideo(dest / 'video', args.video_fps, ffmpeg)
+                # SceAudio's mixer reaches the SrcMix data ports as DMAC4 writes;
+                # QEMU appends that PCM to the audio stream and finish() muxes it in.
+                machine += (f',frame-stream={video.path},frame-stream-fps={args.video_fps}'
+                            f',audio-stream={video.audio.path}')
+                inherited.append(video.write_fd)
             audio = args.audio or ('pipewire' if args.renderer_mode == 'window' else 'none')
             audio_args = []
             if audio != 'none' and '-audiodev' not in run_extra:
@@ -580,9 +655,10 @@ def main():
                               '-global', 'psp2-audio.audiodev=psp2-speaker']
             command = [
                 qemu_path,
-                '-M', machine, '-smp', '4',
+                # The CP board's CPU needs a TCG thread beside the Vita's four.
+                '-M', machine, '-smp', '4,maxcpus=5' if cp_emmc else '4',
                 '-bios', bios_path,
-                '-serial', f'file:/dev/fd/{logs.writers["uart"]}',
+                '-serial', f'file:/dev/fd/{logs.writers["uart"]}', *cp_args,
                 '-display', 'sdl' if args.renderer_mode == 'window' else 'none',
                 *audio_args,
                 '-drive', drive, *msif_drive,
@@ -599,6 +675,10 @@ def main():
                 'guest_seconds': args.guest_seconds,
                 'progress_seconds': args.progress_seconds,
                 'renderer_mode': args.renderer_mode,
+                'sgx_renderer': args.sgx_renderer,
+                'sgx_slc': not args.no_slc,
+                'cp_emmc': cp_emmc,
+                'host0': str(host0) if host0 else None,
                 'snapshot_disk': str(disk) if disk else None,
                 'save_at_uart': args.save_at_uart,
                 'snapshot': args.snapshot,
@@ -634,6 +714,7 @@ def main():
             except BaseException:
                 if video is not None:
                     video.finish(None)
+                stop_process(target_manager)
                 raise
             logs.launched()
             if video is not None:
@@ -912,6 +993,7 @@ def main():
                 raise
             finally:
                 stop_process(proc)
+                stop_process(target_manager)
                 if video is not None:
                     summary = video.finish(final_virtual_ns)
                     result_path = dest / 'result.json'
