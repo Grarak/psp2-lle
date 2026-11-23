@@ -42,6 +42,7 @@ def summarize(path):
         'uart_lines': len(uart.splitlines()),
         'last_module_milestone': milestones[-1] if milestones else None,
         'progress': progress_lines,
+        'snapshot': result.get('snapshot') if result else None,
     }
 
 
@@ -62,6 +63,8 @@ def main():
     if report['observation_error']:
         print('Observation error: ' + report['observation_error'])
     print('Last sampled QEMU status: ' + report['last_sample_qemu_status'])
+    if report['snapshot']:
+        print('Snapshot: ' + json.dumps(report['snapshot']))
     milestone = report['last_module_milestone']
     if milestone:
         print('Last module event: ' + milestone['message'])

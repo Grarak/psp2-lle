@@ -4,6 +4,10 @@
 Example: python3 tools/boot_capture.py --attempts 5 --seconds 45 -- -accel tcg,thread=single
 Each run retains its command, UART, stderr, two register snapshots, and memory.
 Line counts are observations, not success criteria. No firmware is changed.
+
+Snapshots: --snapshot-disk PATH puts a qcow2 overlay over EMMC (the base image is only
+opened read-only, as its backing file); --save-at-uart REGEX --snapshot NAME saves one the
+first time the regex matches, and --loadvm NAME starts from it.
 """
 
 import argparse
@@ -103,6 +107,48 @@ def module_milestones(uart):
     return result
 
 
+def snapshot_metadata_path(disk, name):
+    """A snapshot's metadata lives beside the overlay that holds the snapshot."""
+    return disk.with_name(f'{disk.name}.{name}.json')
+
+
+# Options that only change what QEMU logs or how its threads are named, never the machine.
+DEBUG_ONLY_OPTIONS = {'-d', '-D', '-dfilter', '-trace', '--trace', '-name'}
+
+
+def machine_args(extra):
+    """The QEMU arguments that define the machine: everything but debug-only options."""
+    kept, skip = [], False
+    for arg in extra:
+        if skip:
+            skip = False
+        elif arg in DEBUG_ONLY_OPTIONS:
+            skip = True
+        else:
+            kept.append(arg)
+    return kept
+
+
+def snapshot_identity(qemu, bios, base_disk, extra):
+    """What must be unchanged for a restore to mean anything. Another build can load the
+    same device sections and still behave differently, so any difference is refused.
+    Debug-only options (-d, -D, -dfilter, -trace, -name) may differ, so a restore can
+    add an execution trace."""
+    result = {
+        'qemu_binary_sha256': file_identity(qemu)['sha256'],
+        'bios_sha256': file_identity(bios)['sha256'],
+        'base_disk_sha256': file_identity(base_disk)['sha256'],
+        'machine': os.environ.get('MACH', 'psp2'),
+        'qemu_args': machine_args(extra),
+        'PSP2_SGX_SCENE_RECORDS': os.environ.get('PSP2_SGX_SCENE_RECORDS'),
+        'PSP2_SGX_SCENE_EXECUTE': os.environ.get('PSP2_SGX_SCENE_EXECUTE'),
+    }
+    nvs = os.environ.get('SYSCON_NVS')
+    if nvs:
+        result['syscon_nvs'] = file_identity(Path(nvs))
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--attempts', type=int, default=1)
@@ -115,6 +161,15 @@ def main():
                         help='continue this many host seconds after the first UART match')
     parser.add_argument('--guest-seconds', type=float,
                         help='sampled virtual-time budget; may overshoot between polls (requires clock properties)')
+    parser.add_argument('--snapshot-disk', type=Path,
+                        help='qcow2 overlay over EMMC for snapshots; created if missing')
+    parser.add_argument('--save-at-uart',
+                        help='savevm the first time this regex matches UART output')
+    parser.add_argument('--snapshot', help='name to save under, with --save-at-uart')
+    parser.add_argument('--loadvm', metavar='NAME',
+                        help='start from this snapshot instead of from reset')
+    parser.add_argument('--allow-incompatible-snapshot', action='store_true',
+                        help='restore even if binary, bios, base disk or arguments changed')
     parser.add_argument('--final-monitor', action='append', default=[], metavar='COMMAND',
                         help='HMP command to run once the VM is stopped at the end (repeatable; '
                              'output in final-monitor.txt). Debugging only: avoid device reads')
@@ -148,6 +203,42 @@ def main():
                for arg in extra):
         extra = ['-accel', 'tcg,thread=single', '-icount', 'shift=0,sleep=off', *extra]
         os.environ.setdefault('PSP2_ICOUNT_QUANTUM', '1')
+    qemu_path = os.environ.get('QEMU', str(root / 'qemu/build/qemu-system-arm'))
+    bios_path = os.environ.get('BIOS', str(Path.home() / 'psvita-devkit-3.65/SLB2_dec/nsbl.bin'))
+    emmc = Path(os.environ.get('EMMC', 'build/emmc.img'))
+    base_disk = emmc if emmc.is_absolute() else root / emmc
+    drive = 'if=sd,format=raw,file=' + os.environ.get('EMMC', 'build/emmc.img')
+    if (args.save_at_uart or args.loadvm) and not args.snapshot_disk:
+        parser.error('--save-at-uart and --loadvm need --snapshot-disk')
+    if bool(args.save_at_uart) != bool(args.snapshot):
+        parser.error('--save-at-uart and --snapshot go together')
+    try:
+        save_at = re.compile(args.save_at_uart) if args.save_at_uart else None
+    except re.error as exc:
+        parser.error(f'invalid save-at-uart regex: {exc}')
+    disk = identity = loadvm_meta = None
+    if args.snapshot_disk:
+        disk = args.snapshot_disk if args.snapshot_disk.is_absolute() else root / args.snapshot_disk
+        identity = snapshot_identity(qemu_path, bios_path, base_disk, extra)
+        if not disk.exists():
+            if args.loadvm:
+                parser.error(f'{disk} does not exist')
+            disk.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run([str(Path(qemu_path).with_name('qemu-img')), 'create', '-q',
+                            '-f', 'qcow2', '-F', 'raw', '-b', str(base_disk.resolve()), str(disk)],
+                           check=True)
+        drive = 'if=sd,format=qcow2,file=' + str(disk)
+        if args.loadvm:
+            meta_path = snapshot_metadata_path(disk, args.loadvm)
+            if not meta_path.exists():
+                parser.error(f'no metadata for snapshot {args.loadvm!r} ({meta_path})')
+            loadvm_meta = json.loads(meta_path.read_text())
+            mismatch = {key: {'snapshot': loadvm_meta['identity'].get(key), 'now': value}
+                        for key, value in identity.items()
+                        if loadvm_meta['identity'].get(key) != value}
+            if mismatch and not args.allow_incompatible_snapshot:
+                parser.error('the snapshot was taken with a different setup; refusing to '
+                             'restore it:\n' + json.dumps(mismatch, indent=2))
 
     for _ in range(args.attempts):
         dest = Path(tempfile.mkdtemp(prefix=time.strftime('run-%Y%m%d-%H%M%S-'), dir=base))
@@ -182,12 +273,14 @@ def main():
                     parser.error('SYSCON_NVS path must not contain a comma')
                 machine += ',syscon-nvs=' + nvs
             command = [
-                os.environ.get('QEMU', str(root / 'qemu/build/qemu-system-arm')),
+                qemu_path,
                 '-M', machine, '-smp', '4',
-                '-bios', os.environ.get('BIOS', str(Path.home() / 'psvita-elfs/slb2/nsbl.bin')),
+                '-bios', bios_path,
                 '-serial', f'file:/dev/fd/{logs.writers["uart"]}', '-display', 'none',
-                '-drive', 'if=sd,format=raw,file=' + os.environ.get('EMMC', 'build/emmc.img'),
+                '-drive', drive,
                 '-qmp', 'unix:' + endpoint + ',server=on,wait=off', *run_extra,
+                # Restore paused, so the clocks can be checked against the snapshot first.
+                *(['-S', '-loadvm', args.loadvm] if args.loadvm else []),
             ]
             (dest / 'command.json').write_text(json.dumps(command, indent=2) + '\n')
             run_env = dict(os.environ)
@@ -201,6 +294,10 @@ def main():
                 'after_uart_seconds': args.after_uart_seconds,
                 'guest_seconds': args.guest_seconds,
                 'progress_seconds': args.progress_seconds,
+                'snapshot_disk': str(disk) if disk else None,
+                'save_at_uart': args.save_at_uart,
+                'snapshot': args.snapshot,
+                'loadvm': args.loadvm,
                 'PSP2_ICOUNT_QUANTUM': os.environ.get('PSP2_ICOUNT_QUANTUM'),
                 'psp2_environment': {key: value for key, value in run_env.items()
                                      if key.startswith('PSP2_')},
@@ -215,7 +312,8 @@ def main():
                 'bios': file_identity(command[command.index('-bios') + 1]),
                 'source': source_identity(root),
                 'qemu_source': source_identity(root / 'qemu'),
-                'snapshot_scope': 'ARM samples; separately threaded MeP is not stopped',
+                'snapshot_scope': 'ARM samples; MeP threads park only while the VM is stopped',
+                'restored_from': loadvm_meta,
             }
             (dest / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
             proc = subprocess.Popen(command, cwd=root, stdout=logs.writers['stdout'],
@@ -271,88 +369,67 @@ def main():
                         def monitor(command):
                             return qmp('human-monitor-command', {'command-line': command})
 
-                            qmp('qmp_capabilities')
-                            properties = {item['name'] for item in qmp('qom-list', {'path': '/machine'})}
-                            clocks = {'virtual-time-ns', 'next-virtual-event-delay-ns'} <= properties
-                            if args.guest_seconds is not None and not clocks:
-                                raise RuntimeError('guest-seconds requires the PSP2 diagnostic clock properties')
-                            def clock_value(name):
-                                return qmp('qom-get', {'path': '/machine', 'property': name})
-                            initial_virtual = clock_value('virtual-time-ns') if clocks else None
-                            started = proc_started
-                            observations = []
-                            next_report = 0.0
-                            matched = False
-                            matched_at = None
-                            virtual_elapsed = None
-                            stop_reason = None
-                            while True:
-                                iteration_started = time.monotonic()
-                                elapsed = iteration_started - started
-                                uart = (dest / 'uart.log').read_text(errors='replace')
-                                matched = bool(until and until.search(uart))
-                                if matched and matched_at is None:
-                                    matched_at = elapsed
-                                virtual_ns = clock_value('virtual-time-ns') if clocks else None
-                                if virtual_ns is not None:
-                                    virtual_elapsed = (virtual_ns - initial_virtual) / 1e9
-                                if elapsed >= args.seconds:
-                                    stop_reason = 'host-budget-exhausted'
-                                elif args.guest_seconds is not None and virtual_elapsed >= args.guest_seconds:
-                                    stop_reason = 'guest-budget-reached'
-                                elif matched_at is not None and elapsed - matched_at >= args.after_uart_seconds:
-                                    stop_reason = 'uart-milestone-reached'
-                                done = stop_reason is not None
-                                if elapsed >= next_report or done:
-                                    # LRT5 is the firmware's system timer. Reads are
-                                    # non-destructive; unlike GIC MMIO, safe via HMP.
-                                    timer = monitor('xp/8wx 0xe20b6000')
-                                    words = [int(x, 16) for x in re.findall(r'0x([0-9a-fA-F]{8})', timer)]
-                                    ticks = words[0] | (words[1] << 32) if len(words) == 8 else None
-                                    observation = {
-                                        'host_seconds': round(elapsed, 3),
-                                        'virtual_time_ns': virtual_ns,
-                                        'arm_instruction_count': clock_value('arm-instruction-count') if 'arm-instruction-count' in properties else None,
-                                        'host_load_average': list(os.getloadavg()),
-                                        'virtual_elapsed_seconds': virtual_elapsed,
-                                        'next_virtual_event_delay_ns': clock_value('next-virtual-event-delay-ns') if clocks else None,
-                                        'qemu_status': qmp('query-status'),
-                                        'uart_lines': len(uart.splitlines()),
-                                        'system_timer_ticks': ticks,
-                                        'timer_control': words[7] if len(words) == 8 else None,
-                                        'until_uart_matched': matched,
-                                    }
-                                    milestones = module_milestones(uart)
-                                    observation['last_module_milestone'] = milestones[-1] if milestones else None
-                                    observation['host_seconds'] = round(time.monotonic() - started, 3)
-                                    observation['sample_duration_host_seconds'] = round(time.monotonic() - iteration_started, 3)
-                                    observations.append(observation)
-                                    write_json(dest / 'milestones.json', milestones)
-                                    if args.progress_registers:
-                                        sample = f'registers-progress-{len(observations):04d}.txt'
-                                        (dest / sample).write_text(monitor('info registers -a'))
-                                        observation['arm_register_sample'] = sample
-                                    write_json(dest / 'progress.json', observations)
-                                    print(f'{dest.name}: host {observation["host_seconds"]:.1f}s, '
-                                          f'{observation["uart_lines"]} UART lines, '
-                                          f'guest system-timer ticks={ticks}, virtual elapsed={virtual_elapsed}', flush=True)
-                                    next_report = time.monotonic() - started + args.progress_seconds
-                                if done:
-                                    break
-                                time.sleep(min(0.5, max(0.01, args.seconds - elapsed)))
-                            result = {'stop_reason': stop_reason,
-                                      'host_seconds': round(time.monotonic() - started, 3),
-                                      'virtual_elapsed_seconds': virtual_elapsed,
-                                      'uart_milestone_first_seen_host_seconds': matched_at,
-                                      'boot_complete': None}
-                            write_json(dest / 'result.json', result)
-                            first = monitor('info registers -a')
-                            (dest / 'registers-first.txt').write_text(first)
-                            time.sleep(args.interval)
-                            qmp('stop')
-                            second = monitor('info registers -a')
-                            (dest / 'registers-stopped.txt').write_text(second)
-                            memory = []
+                        qmp('qmp_capabilities')
+                        properties = {item['name'] for item in qmp('qom-list', {'path': '/machine'})}
+                        clocks = {'virtual-time-ns', 'next-virtual-event-delay-ns'} <= properties
+                        if args.guest_seconds is not None and not clocks:
+                            raise RuntimeError('guest-seconds requires the PSP2 diagnostic clock properties')
+                        def clock_value(name):
+                            return qmp('qom-get', {'path': '/machine', 'property': name})
+                        instruction_counter = 'arm-instruction-count' in properties
+                        restored = saved = None
+                        if args.loadvm:
+                            restored = {
+                                'name': args.loadvm,
+                                'virtual_time_ns': clock_value('virtual-time-ns') if clocks else None,
+                                'arm_instruction_count':
+                                    clock_value('arm-instruction-count') if instruction_counter else None,
+                            }
+                            restored['matches_snapshot'] = all(
+                                restored[key] == loadvm_meta.get(key)
+                                for key in ('virtual_time_ns', 'arm_instruction_count'))
+                            qmp('cont')
+
+                        def take_snapshot():
+                            """Stop, record exactly where, savevm, resume."""
+                            error = None
+                            for attempt in range(10):
+                                qmp('stop')
+                                uart_now = (dest / 'uart.log').read_bytes()
+                                point = {
+                                    'name': args.snapshot,
+                                    'uart_bytes': len(uart_now),
+                                    'uart_lines': uart_now.count(b'\n'),
+                                    'virtual_time_ns': clock_value('virtual-time-ns') if clocks else None,
+                                    'arm_instruction_count':
+                                        clock_value('arm-instruction-count') if instruction_counter else None,
+                                    'host_seconds': round(time.monotonic() - started, 3),
+                                    'attempt': attempt + 1,
+                                }
+                                error = monitor('savevm ' + args.snapshot).strip()
+                                if not error:
+                                    path = snapshot_metadata_path(disk, args.snapshot)
+                                    write_json(path, {**point, 'disk': str(disk), 'identity': identity,
+                                                      'created_by': str(dest.relative_to(root))})
+                                    qmp('cont')
+                                    return {**point, 'metadata': str(path)}
+                                # A device refuses while non-serialisable work is in flight
+                                # (an open DMAC hash): let the guest run on briefly, retry.
+                                qmp('cont')
+                                time.sleep(0.05)
+                            raise RuntimeError('savevm failed: ' + error)
+
+                        initial_virtual = clock_value('virtual-time-ns') if clocks else None
+                        started = proc_started
+                        observations = []
+                        next_report = 0.0
+                        matched = False
+                        matched_at = None
+                        virtual_elapsed = None
+                        stop_reason = None
+                        while True:
+                            iteration_started = time.monotonic()
+                            elapsed = iteration_started - started
                             uart = (dest / 'uart.log').read_text(errors='replace')
                             matched = bool(until and until.search(uart))
                             if matched and matched_at is None:
