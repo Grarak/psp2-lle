@@ -419,6 +419,16 @@ def main():
     parser.add_argument('--unlock-after-shell', type=float,
                         help='send an ordinary corner drag and notice tap after Shell-ready plus '
                              'this many guest seconds; uses QMP touch, not a firmware patch')
+    parser.add_argument('--qaf', type=Path, metavar='DIR',
+                        help='a tools/mkqaf.py directory (default build/qaf for eMMC ux0:, or '
+                             'build/qaf-msif with --msif so ux0: stays on the removable card; '
+                             'with --launch the corresponding -launch directory adds system-debug '
+                             'so that secure_kernel loads a user SELF from host0:): its nvs.bin is the '
+                             'Syscon NVS and its root.bin the key the Qaf token in it is verified '
+                             "under, so the console has that token's QA flags. SYSCON_NVS overrides it")
+    parser.add_argument('--no-qaf', action='store_true',
+                        help='boot as a stock DevKit with no QA flags: secure_kernel then refuses '
+                             'the system debugger and MagicGate SELFs with 0x800f0b33')
     parser.add_argument("--secure-nvs-keys", type=Path, metavar="FILE",
                         help="32-byte AES-XTS key pair from tools/mkqaf.py; normally selected "
                              "automatically with the Qaf directory")
@@ -593,6 +603,27 @@ def main():
                 inherited.append(logs.writers['qemu'])
             machine = machine_base
             nvs = os.environ.get('SYSCON_NVS')
+            if not args.no_qaf and not nvs:
+                flags = 'allow-magicgate,kernel-debug' + (',system-debug' if args.launch else '')
+                if args.qaf:
+                    qaf = args.qaf
+                else:
+                    qaf_name = 'qaf-msif' if msif else 'qaf'
+                    if args.launch:
+                        qaf_name += '-launch'
+                    qaf = Path('build') / qaf_name
+                qaf = (qaf if qaf.is_absolute() else root / qaf).resolve()
+                if not (qaf / "nvs.bin").exists() or not (qaf / "secure_nvs_keys.bin").exists():
+                    command = [sys.executable, str(root / 'tools' / 'mkqaf.py'),
+                               '--firmware', str(firmware), '--out', str(qaf),
+                               '--flags', flags]
+                    if not msif:
+                        command.append('--internal-storage')
+                    subprocess.run(command, check=True)
+                nvs = str(qaf / 'nvs.bin')
+                machine += (',qaf-root=' + str(qaf / 'root.bin') + ',second-loader=' +
+                            str(firmware / 'SLB2_dec' / 'second_loader.bin') +
+                            ',secure-nvs-keys=' + str(qaf / 'secure_nvs_keys.bin'))
             if nvs:
                 if ',' in nvs:
                     parser.error('SYSCON_NVS path must not contain a comma')
