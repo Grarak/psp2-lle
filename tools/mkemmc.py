@@ -9,19 +9,15 @@ and what NSKBL's init_part (0x5101ff20) actually reads:
     partition table at 0x50, 16 entries of 0x11 bytes {off, sz, code, type, active, flags, unk}
   - os0 = first entry with code 3 and active bit set; its PBR is parsed as FAT12/16/32.
 
-The firmware tree is olebeck's; tools/fetch_firmware.py mirrors it. The file sets of os0, vs0 and
-sa0 are the decrypted update package's FAT16 image of each (PUP_dec/os0.bin, vs0.bin, sa0.bin),
-which is what the updater writes. Their SELFs are still encrypted, and nothing here decrypts.
-Each program SELF is replaced by its decrypted ELF from fs_dec/ (<stem>.elf), wrapped as a
-compressed fake SELF (vita-make-fself -c) that retains the original SDK generation,
-application-info record and control-information block while keeping the generated container
-class. The emulated secure world answers for
-those (kprx_auth in qemu/hw/arm/psp2-secmon.c). Every other file,
-including a SELF-format data file, is copied byte for byte. The firmware itself is never modified.
+The file sets of os0, vs0 and sa0 are the decrypted update package's FAT16 image of each
+(PUP_dec/os0.bin, vs0.bin, sa0.bin), which is what the updater writes. Their authenticated SELFs
+remain encrypted and are copied byte for byte. Sony's kprx_auth_sm running on the emulated secure core verifies their signatures,
+constructs their original credentials and decrypts their segments. The firmware itself is never
+modified.
 
 os0:kd/bootimage.skprx stays the boot image container, as on the console; its modules are not also
-laid out as loose files. vs0_tarpatch, which the updater applies over vs0, is overlaid the same way
-from fs/ and fs_dec/. vs0_chmod is not applied, since FAT16 has no permissions.
+laid out as loose files. vs0_tarpatch, which the updater applies over vs0, is overlaid from fs/.
+vs0_chmod is not applied, since FAT16 has no permissions.
 
 The SLB2 partitions stay empty. The eMMC copies hold per-console .enp_ files that are in no dump,
 and the kernel does not use them: NSKBL comes in through -bios and the secure kernel through
@@ -41,83 +37,16 @@ MAGIC = b'Sony Computer Entertainment Inc.'
 P_IDSTOR, P_SLB2, P_OS0, P_VS0, P_VD0, P_UR0, P_UX0, P_SA0 = 1, 2, 3, 4, 5, 7, 8, 0xC
 T_FAT16, T_EXFAT, T_RAW = 6, 7, 0xDA
 
-PROGRAM_EXTS = ('.skprx', '.self', '.suprx', '.bin')    # modules and executables (eboot.bin)
 
-def appinfo(sce):
-    """Return a SELF's 0x20-byte application-info record."""
-    offset = struct.unpack_from('<Q', sce, 0x38)[0]
-    return sce[offset:offset + 0x20]
-
-
-def sdk_type(sce):
-    """Return the SELF header's 16-bit SDK type at offset 0x08."""
-    return struct.unpack_from('<H', sce, 0x08)[0]
-
-
-def controlinfo(sce):
-    """Return a SELF's complete control-information block.
-
-    This is the signed metadata that identifies the original Sony program.  The
-    generated wrapper's data segments necessarily differ, but retaining this
-    block and the original SDK type lets the secure firmware take its normal
-    identity path instead of treating every wrapped program as a debug fake.
-    """
-    offset, size = struct.unpack_from('<QQ', sce, 0x68)
-    return sce[offset:offset + size]
-
-
-def place(data, rel, stage, dec_root, fself_bin, stats):
-    """Put one partition file into stage/, a program SELF as its wrapped decrypted ELF."""
+def place(data, rel, stage, stats):
+    """Copy one firmware file into a generated partition staging tree."""
     dst = os.path.join(stage, rel)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    stem, ext = os.path.splitext(rel)
-    if data[:4] == b'SCE\0' and ext in PROGRAM_EXTS:
-        elf = os.path.join(dec_root, stem + '.elf')
-        if not os.path.isfile(elf):
-            stats['missing'].append(rel)
-            return
-        original_sdk_type = sdk_type(data)
-        original_appinfo = appinfo(data)
-        original_controlinfo = controlinfo(data)
-        authid, _, self_type = struct.unpack_from('<QII', original_appinfo)
-        subprocess.run([fself_bin, '-c', '-a', '0x%016X' % authid,
-                        '--self_type', '0x%X' % self_type, elf, dst], check=True,
-                       stdout=subprocess.DEVNULL)
-        # Retain the Sony identity metadata that is independent of the generated
-        # container layout.  sdk_type's high byte is the SDK generation, while its
-        # low byte tells kprx_auth how to parse the SELF.  Keep vita-make-fself's low
-        # byte because this file still has its fake-SELF metadata layout; claiming
-        # the original 0x40 class makes the parser interpret generated metadata as
-        # Sony's encrypted layout and corrupts its parsed descriptor.
-        #
-        # The generated wrapper has a larger control-info allocation; keep its
-        # offsets but shrink the advertised block to the original's exact contents.
-        with open(dst, 'r+b') as f:
-            wrapped = f.read(0x80)
-            wrapped_appinfo = struct.unpack_from('<Q', wrapped, 0x38)[0]
-            wrapped_controlinfo, wrapped_controlinfo_size = struct.unpack_from('<QQ', wrapped, 0x68)
-            if len(original_controlinfo) > wrapped_controlinfo_size:
-                raise RuntimeError(
-                    f'{rel}: original control info ({len(original_controlinfo):#x}) exceeds '
-                    f'generated allocation ({wrapped_controlinfo_size:#x})')
-            f.seek(0x08)
-            wrapped_sdk_type = sdk_type(wrapped)
-            f.write(struct.pack('<H',
-                                (original_sdk_type & 0xff00) |
-                                (wrapped_sdk_type & 0x00ff)))
-            f.seek(wrapped_appinfo)
-            f.write(original_appinfo)
-            f.seek(0x70)
-            f.write(struct.pack('<Q', len(original_controlinfo)))
-            f.seek(wrapped_controlinfo)
-            f.write(original_controlinfo)
-        stats['wrapped'] += 1
-        return
     with open(dst, 'wb') as f:
         f.write(data)
     stats['copied'] += 1
     if data[:4] == b'SCE\0':
-        stats['encrypted'].append(rel)
+        stats['certified'] += 1
 
 
 def fat_tree(img):
@@ -136,23 +65,22 @@ def fat_tree(img):
         fs.close()
 
 
-def build_stage(firmware, part, stage, fself_bin, overlay=None):
+def build_stage(firmware, part, stage, overlay=None):
     shutil.rmtree(stage, ignore_errors=True)
     os.makedirs(stage)
-    stats = {'wrapped': 0, 'copied': 0, 'missing': [], 'encrypted': []}
-    dec = os.path.join(firmware, 'fs_dec', part)
+    stats = {'copied': 0, 'certified': 0}
     for rel, data in fat_tree(os.path.join(firmware, 'PUP_dec', part + '.bin')):
         if data is None:
             os.makedirs(os.path.join(stage, rel), exist_ok=True)
         else:
-            place(data, rel, stage, dec, fself_bin, stats)
+            place(data, rel, stage, stats)
     if overlay:
-        src, dec = os.path.join(firmware, 'fs', overlay), os.path.join(firmware, 'fs_dec', overlay)
+        src = os.path.join(firmware, 'fs', overlay)
         for base, _, files in os.walk(src):
             for f in files:
                 rel = os.path.relpath(os.path.join(base, f), src)
                 with open(os.path.join(base, f), 'rb') as fh:
-                    place(fh.read(), rel, stage, dec, fself_bin, stats)
+                    place(fh.read(), rel, stage, stats)
     return stats
 
 
@@ -326,23 +254,15 @@ def main():
                          'have; 0 leaves it out. The firmware mounts it only when the Syscon NVS '
                          'has the memory card emulation flag set (tools/mkqaf.py '
                          '--internal-storage, which the launchers pass)')
-    ap.add_argument('--fself', default='/usr/local/vitasdk/bin/vita-make-fself')
     a = ap.parse_args()
 
     stages = {}
-    missing = False
     for part, overlay in (('os0', None), ('vs0', 'vs0_tarpatch')):
         stage = os.path.join(a.build, part)
-        stats = build_stage(a.firmware, part, stage, a.fself, overlay)
+        stats = build_stage(a.firmware, part, stage, overlay)
         stages[part] = stage
-        print(f'{part}: {stats["wrapped"]} SELFs wrapped from fs_dec, {stats["copied"]} files copied')
-        for rel in stats['encrypted']:
-            print(f'{part}: {rel} is a SELF-format data file with no decrypted form, copied as it is')
-        if stats['missing']:
-            missing = True
-            print(f'{part}: no decrypted ELF in fs_dec for ' + ', '.join(stats['missing']))
-    if missing:
-        sys.exit('decrypted ELFs are missing: run tools/fetch_firmware.py fs_dec')
+        print(f'{part}: {stats["copied"]} files copied byte-for-byte '
+              f'({stats["certified"]} SCE certified files)')
 
     images = {}
     for part, size_mb in (('os0', a.os0_mb), ('vs0', a.vs0_mb)):

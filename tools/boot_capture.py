@@ -215,10 +215,23 @@ def main():
     extra = args.qemu_args
     if extra[:1] == ['--']:
         extra = extra[1:]
+    tcg_mode = os.environ.get('PSP2_TCG_MODE', 'delayed-multi')
+    if tcg_mode not in ('single', 'multi', 'delayed-multi'):
+        parser.error('PSP2_TCG_MODE must be single, multi, or delayed-multi')
+    if tcg_mode in ('multi', 'delayed-multi'):
+        os.environ.setdefault('PSP2_EXPERIMENTAL_MTTCG', '1')
+    if tcg_mode == 'delayed-multi':
+        # No serialized prefix: the SEV progress rule covers the corelock barriers. The
+        # turns stay available for the hold through the SKBL's exit stub
+        #.
+        os.environ.setdefault('PSP2_MTTCG_DELAY_ROUNDS', '0')
+        # Idle cores sleep in WFI; a WFE retries until its event (and sleeps once
+        # the wait is long), which the SKBL's lone WFE and the SEV progress rule
+        # rely on.
+        os.environ.setdefault('PSP2_MTTCG_SPIN_WFE', '1')
     if not any(arg in ('-accel', '-icount') or arg.startswith(('-accel=', '-icount='))
                for arg in extra):
-        extra = ['-accel', 'tcg,thread=single', '-icount', 'shift=0,sleep=off', *extra]
-        os.environ.setdefault('PSP2_ICOUNT_QUANTUM', '1')
+        extra = ['-accel', 'tcg,thread=multi', *extra]
     qemu_path = os.environ.get('QEMU', str(root / 'qemu/build/qemu-system-arm'))
     bios_path = os.environ.get('BIOS', str(Path.home() / 'psvita-devkit-3.65/SLB2_dec/nsbl.bin'))
     emmc = Path(os.environ.get('EMMC', 'build/emmc.img'))
