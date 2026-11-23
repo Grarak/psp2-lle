@@ -36,7 +36,7 @@ SECTOR = 0x200
 MAGIC = b'Sony Computer Entertainment Inc.'
 
 # partition codes / types from enso_ex
-P_IDSTOR, P_SLB2, P_OS0, P_VS0, P_VD0, P_UR0, P_UX0, P_SA0 = 1, 2, 3, 4, 5, 7, 8, 0xC
+P_IDSTOR, P_SLB2, P_OS0, P_VS0, P_VD0, P_UR0, P_UX0, P_SA0, P_PD0 = 1, 2, 3, 4, 5, 7, 8, 0xC, 0xE
 T_FAT16, T_EXFAT, T_RAW = 6, 7, 0xDA
 
 
@@ -140,8 +140,36 @@ def upcase_table():
     return bytes(table)
 
 
-def make_exfat(img, sectors, label):
-    """An empty exFAT volume for ur0.
+def exfat_entry_set(name, attributes, first_cluster, length, upcase):
+    """The directory entries of one file or directory: File, Stream Extension, File Name."""
+    units = name.encode('utf-16-le')
+    names = [units[i:i + 30] for i in range(0, len(units), 30)]
+    name_hash = 0
+    for i in range(0, len(units), 2):
+        upper = struct.unpack_from('<H', upcase, struct.unpack_from('<H', units, i)[0] * 2)[0]
+        for byte in struct.pack('<H', upper):
+            name_hash = (((name_hash >> 1) | ((name_hash & 1) << 15)) + byte) & 0xffff
+    entries = bytearray(32 * (2 + len(names)))
+    stamp = (2016 - 1980) << 25 | 1 << 21 | 1 << 16          # 2016-01-01 00:00:00
+    struct.pack_into('<BBHH2xIII', entries, 0, 0x85, 1 + len(names), 0, attributes,
+                     stamp, stamp, stamp)
+    # Allocation possible, set on every stream extension, and a FAT chain: an empty file
+    # has first cluster 0 and length 0.
+    struct.pack_into('<BBxBH2xQ4xIQ', entries, 32, 0xc0, 0x01, len(units) // 2, name_hash,
+                     length, first_cluster, length)
+    for i, part in enumerate(names):
+        entries[64 + i * 32] = 0xc1
+        entries[64 + i * 32 + 2:64 + i * 32 + 2 + len(part)] = part
+    checksum = 0
+    for i, byte in enumerate(entries):
+        if i not in (2, 3):
+            checksum = (((checksum >> 1) | ((checksum & 1) << 15)) + byte) & 0xffff
+    struct.pack_into('<H', entries, 2, checksum)
+    return bytes(entries)
+
+
+def make_exfat(img, sectors, label, tree=None):
+    """An exFAT volume for ur0, ux0 or pd0, empty or holding the host directory `tree`.
 
     A retail console leaves the factory with ur0 already formatted, and nothing in the firmware
     dump can create a volume: no module carries the "EXFAT   " signature, and exfatfs only mounts.
@@ -165,15 +193,47 @@ def make_exfat(img, sectors, label):
             break
         fat_len = want
     if cluster_count < 16:
-        sys.exit('ur0 partition too small for an exFAT volume')
+        sys.exit(f'{label} partition too small for an exFAT volume')
 
     upcase = upcase_table()
     bitmap_bytes = -(-cluster_count // 8)
     runs = [('bitmap', 2, -(-bitmap_bytes // cluster_size))]
     runs.append(('upcase', runs[-1][1] + runs[-1][2], -(-len(upcase) // cluster_size)))
-    runs.append(('root', runs[-1][1] + runs[-1][2], 1))
+    # The tree goes in after the system runs, one contiguous run per directory and file,
+    # walked depth first. A directory's run holds its entry sets; the root's starts with the
+    # label, bitmap and upcase entries, three entries ahead of its children.
+    nodes, next_cluster = [], None
+
+    def plan(path, extra):
+        children = sorted(os.listdir(path)) if path else []
+        size = 32 * extra + sum(32 * (2 + -(-len(name) // 15)) for name in children)
+        node = dict(path=path, children=[], dir=True, size=-(-max(size, 1) // cluster_size) * cluster_size)
+        nodes.append(node)
+        for name in children:
+            full = os.path.join(path, name)
+            if os.path.isdir(full):
+                child = plan(full, 0)
+            else:
+                child = dict(path=full, dir=False, size=os.path.getsize(full))
+                nodes.append(child)
+            child['name'] = name
+            node['children'].append(child)
+        return node
+
+    root_node = plan(tree, 3)
+    runs.append(('root', runs[-1][1] + runs[-1][2], root_node['size'] // cluster_size))
+    next_cluster = runs[-1][1] + runs[-1][2]
+    root_node['cluster'] = runs[-1][1]
+    for node in nodes[1:]:
+        count = -(-node['size'] // cluster_size)
+        node['cluster'] = next_cluster if count else 0
+        next_cluster += count
+        if count:
+            runs.append((node['path'], node['cluster'], count))
     first = dict((name, start) for name, start, _ in runs)
-    used = runs[-1][1] + runs[-1][2] - 2        # clusters taken, counted from cluster 2
+    used = next_cluster - 2                     # clusters taken, counted from cluster 2
+    if used > cluster_count:
+        sys.exit(f'{label} partition too small for {tree}')
 
     fat = bytearray(struct.pack('<II', 0xfffffff8, 0xffffffff))
     for _, start, count in runs:
@@ -193,7 +253,16 @@ def make_exfat(img, sectors, label):
     root += entry
     root += struct.pack('<BB18xIQ', 0x81, 0, first['bitmap'], bitmap_bytes)
     root += struct.pack('<B3xI12xIQ', 0x82, exfat_checksum(upcase), first['upcase'], len(upcase))
-    root += b'\0' * (cluster_size - len(root))
+
+    def listing(node):
+        data = bytearray()
+        for child in node['children']:
+            data += exfat_entry_set(child['name'], 0x10 if child['dir'] else 0x20,
+                                    child['cluster'], child['size'], upcase)
+        return data
+
+    root += listing(root_node)
+    root += b'\0' * (root_node['size'] - len(root))
 
     vbr = bytearray(SECTOR)
     vbr[0:11] = b'\xeb\x76\x90' + b'EXFAT   '
@@ -222,6 +291,16 @@ def make_exfat(img, sectors, label):
         f.write(upcase)
         f.seek((heap_off + (first['root'] - 2) * spc) * SECTOR)
         f.write(root)
+        for node in nodes[1:]:
+            if not node['cluster']:
+                continue
+            f.seek((heap_off + (node['cluster'] - 2) * spc) * SECTOR)
+            if node['dir']:
+                data = listing(node)
+                f.write(bytes(data) + b'\0' * (node['size'] - len(data)))
+            else:
+                with open(node['path'], 'rb') as source:
+                    shutil.copyfileobj(source, f)
     return cluster_count * cluster_size
 
 
@@ -257,6 +336,11 @@ def main():
                          'have; 0 leaves it out. The firmware mounts it only when the Syscon NVS '
                          'has the memory card emulation flag set (tools/mkqaf.py '
                          '--internal-storage, which the launchers pass)')
+    ap.add_argument('--pd0', metavar='DIR',
+                    help='a pd0 (exFAT, partition code 0xE) holding DIR, laid out as pd0:. Retail '
+                         'consoles ship it from the factory and the preinst update package, which is '
+                         'not part of the main one. SceShell plays pd0:data/systembgm/home.at9 as the '
+                         'home screen music')
     a = ap.parse_args()
 
     stages = {}
@@ -296,7 +380,12 @@ def main():
     sa0_sz = -(-max(fat_volume_bytes(images['sa0']), os.path.getsize(images['sa0'])) // SECTOR)
     vs0_off, vs0_sz = sa0_off + sa0_sz, (a.vs0_mb << 20) // SECTOR
     vd0_off, vd0_sz = vs0_off + vs0_sz, (a.vd0_mb << 20) // SECTOR
-    ur0_off = vd0_off + vd0_sz
+    pd0_off, pd0_sz = vd0_off + vd0_sz, 0
+    if a.pd0:
+        content = sum(-(-os.path.getsize(os.path.join(d, n)) // (32 << 10)) * (32 << 10)
+                      for d, _, names in os.walk(a.pd0) for n in names)
+        pd0_sz = (((content + (8 << 20)) >> 20) << 20) // SECTOR
+    ur0_off = pd0_off + pd0_sz
     ux0_sz = (a.ux0_mb << 20) // SECTOR
     ur0_sz = total_sectors - ur0_off - ux0_sz
     ux0_off = ur0_off + ur0_sz
@@ -304,6 +393,9 @@ def main():
         sys.exit('image too small: raise --size-mb')
     images['ur0'] = os.path.join(a.build, 'ur0.exfat')
     make_exfat(images['ur0'], ur0_sz, 'ur0')
+    if pd0_sz:
+        images['pd0'] = os.path.join(a.build, 'pd0.exfat')
+        make_exfat(images['pd0'], pd0_sz, 'pd0', a.pd0)
     if ux0_sz:
         images['ux0'] = os.path.join(a.build, 'ux0.exfat')
         make_exfat(images['ux0'], ux0_sz, 'ux0')
@@ -323,6 +415,8 @@ def main():
         part_entry(vd0_off, vd0_sz, P_VD0, T_FAT16, 0),
         part_entry(ur0_off, ur0_sz, P_UR0, T_EXFAT, 0),
     ]
+    if pd0_sz:
+        parts.append(part_entry(pd0_off, pd0_sz, P_PD0, T_EXFAT, 0))
     if ux0_sz:
         parts.append(part_entry(ux0_off, ux0_sz, P_UX0, T_EXFAT, 0))
     for i, p in enumerate(parts):
@@ -335,7 +429,7 @@ def main():
         f.seek(idstor_off * SECTOR)
         f.write(idstorage(idstor_sz))
         for part, off in (('os0', os0_off), ('sa0', sa0_off), ('vs0', vs0_off),
-                          ('vd0', vd0_off), ('ur0', ur0_off), ('ux0', ux0_off)):
+                          ('vd0', vd0_off), ('pd0', pd0_off), ('ur0', ur0_off), ('ux0', ux0_off)):
             if part not in images:
                 continue
             f.seek(off * SECTOR)

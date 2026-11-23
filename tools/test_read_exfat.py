@@ -128,6 +128,22 @@ class ReadExfat(unittest.TestCase):
         with self.image.open('rb') as source, self.assertRaisesRegex(ExfatError, 'regions'):
             ExfatReader(source)
 
+    def test_make_exfat_writes_a_tree_the_reader_extracts(self):
+        tree = Path(self.temporary.name) / 'tree'
+        files = {'data/systembgm/home.at9': bytes(range(256)) * 600,
+                 'data/a_name_longer_than_fifteen_units.bin': b'long name',
+                 'empty': b''}
+        for name, content in files.items():
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_bytes(content)
+        image = Path(self.temporary.name) / 'tree.img'
+        make_exfat(image, 8192, 'pd0', str(tree))
+        with image.open('rb') as source:
+            reader = ExfatReader(source)
+            for name, content in files.items():
+                output = Path(self.temporary.name) / name.replace('/', '_')
+                reader.extract(name, output)
+                self.assertEqual(output.read_bytes(), content)
 
 if __name__ == '__main__':
     unittest.main()
