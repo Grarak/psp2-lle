@@ -78,17 +78,28 @@ class CaptureLogs:
             if name != "kernel" and name.encode() in line.lower():
                 stream.write(line)
 
-    def __exit__(self, *args):
+    def __exit__(self, exc_type, exc, traceback):
         if self.writers:
             self.launched()
         self.thread.join(timeout=10)
         if self.thread.is_alive():
-            raise RuntimeError('QEMU log streams did not close')
+            # A failed child can leave an inherited pipe open. Force the
+            # collector out, but preserve the exception that caused cleanup.
+            for key in list(self.selector.get_map().values()):
+                try:
+                    self.selector.unregister(key.fd)
+                    os.close(key.fd)
+                except (KeyError, OSError):
+                    pass
+            self.thread.join(timeout=1)
+            if self.thread.is_alive() and exc_type is None:
+                raise RuntimeError('QEMU log streams did not close')
         self.selector.close()
         for line in self.pending.values():
             if line:
                 self._category(line)
         for stream in (*self.outputs.values(), *self.categories.values(), self.combined, self.events):
             stream.close()
-        if self.error:
+        if self.error and exc_type is None:
             raise RuntimeError('QEMU log capture failed') from self.error
+        return False

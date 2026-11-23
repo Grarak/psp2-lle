@@ -90,6 +90,83 @@ def renderer_environment(environment):
     return {name: environment[name] for name in names if name in environment}
 
 
+def full_secure_machine(parser, firmware):
+    """Build the normal devkit machine argument from one firmware directory."""
+    files = {
+        'skbl': firmware / 'SLB2_dec/kernel_boot_loader.self',
+        'skbl-auth-self': firmware / 'SLB2/kprx_auth_sm.self',
+        'skbl-prog-rvk': firmware / 'SLB2/prog_rvk.srvk',
+        'cmep': firmware / 'SLB2_dec/secure_kernel.bin',
+        'cmep-auth': firmware / 'SLB2_dec/kprx_auth_sm.elf',
+    }
+    resolved = {name: require_firmware(parser, path, name)
+                for name, path in files.items()}
+    if any(',' in path for path in resolved.values()):
+        parser.error('firmware paths must not contain commas')
+    return 'psp2,' + ','.join(f'{name}={path}' for name, path in resolved.items())
+
+
+def firmware_from_machine(machine):
+    """Recover FW_ROOT when a shell expanded it in MACH without exporting it."""
+    match = re.search(r'(?:^|,)skbl=([^,]+)', machine)
+    if not match:
+        return None
+    skbl = Path(match.group(1)).expanduser()
+    return skbl.parent.parent if skbl.parent.name == 'SLB2_dec' else None
+
+
+def require_file(parser, value, description, hint=''):
+    path = Path(value).expanduser()
+    if not path.is_file():
+        suffix = f'; {hint}' if hint else ''
+        parser.error(f'{description} not found: {path}{suffix}')
+    return str(path.resolve())
+
+
+def require_removable_card_nvs(parser, path):
+    try:
+        nvs = Path(path).read_bytes()
+    except OSError as exc:
+        parser.error(f'cannot read Syscon NVS {path}: {exc}')
+    if len(nvs) <= 0x486:
+        parser.error(f'{path}: Syscon NVS is too short to contain memory-card mode byte 0x486')
+    if not nvs[0x486] & 1:
+        parser.error(f'{path}: memory-card emulation is enabled; --msif must mount ux0: from '
+                     'the removable card (use a QAF directory generated without '
+                     '--internal-storage)')
+
+
+def binary_contains(path, marker):
+    """Check a capability marker without loading the large QEMU binary at once."""
+    overlap = b''
+    with Path(path).open('rb') as source:
+        for block in iter(lambda: source.read(1024 * 1024), b''):
+            data = overlap + block
+            if marker in data:
+                return True
+            overlap = data[-max(0, len(marker) - 1):]
+    return False
+
+
+def require_firmware(parser, value, description):
+    """Firmware loaders accept either one image or its extracted .segNN files."""
+    path = Path(value).expanduser()
+    if not path.is_file() and not any(path.parent.glob(path.name + '.seg[0-9][0-9]')):
+        parser.error(f'{description} firmware not found: {path}; check --firmware')
+    return str(path.resolve())
+
+
+def stop_process(process):
+    if process is None or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
 def source_identity(root):
     def git(*args):
         return subprocess.check_output(['git', '-C', str(root), *args],
@@ -137,7 +214,7 @@ def machine_args(extra):
     return kept
 
 
-def snapshot_identity(qemu, bios, base_disk, extra):
+def snapshot_identity(qemu, bios, base_disk, machine, extra):
     """What must be unchanged for a restore to mean anything. Another build can load the
     same device sections and still behave differently, so any difference is refused.
     Debug-only options (-d, -D, -dfilter, -trace, -name) may differ, so a restore can
@@ -146,7 +223,7 @@ def snapshot_identity(qemu, bios, base_disk, extra):
         'qemu_binary_sha256': file_identity(qemu)['sha256'],
         'bios_sha256': file_identity(bios)['sha256'],
         'base_disk_sha256': file_identity(base_disk)['sha256'],
-        'machine': os.environ.get('MACH', 'psp2'),
+        'machine': machine,
         'qemu_args': machine_args(extra),
     }
     nvs = os.environ.get('SYSCON_NVS')
@@ -168,6 +245,18 @@ def main():
                         help='continue this many host seconds after the first UART match')
     parser.add_argument('--guest-seconds', type=float,
                         help='sampled virtual-time budget; may overshoot between polls (requires clock properties)')
+    parser.add_argument('--firmware', type=Path,
+                        help='firmware root containing SLB2 and SLB2_dec (default: FW_ROOT)')
+    parser.add_argument('--emmc', type=Path,
+                        help='generated eMMC image (default: EMMC or build/emmc.img)')
+    parser.add_argument('--bios', type=Path,
+                        help='NSKBL image override (default: FIRMWARE/SLB2_dec/nsbl.bin)')
+    parser.add_argument('--machine',
+                        help='QEMU machine override (default: full secure machine from FIRMWARE)')
+    parser.add_argument('--qemu', type=Path,
+                        help='qemu-system-arm executable (default: QEMU or local build)')
+    parser.add_argument('--msif', type=Path,
+                        help='optional memory-card image (default: MSIF)')
     renderer_group = parser.add_mutually_exclusive_group()
     renderer_group.add_argument('--renderer', dest='renderer_mode', action='store_const',
                                 const='window', help='show the display in an SDL window (default)')
@@ -215,31 +304,37 @@ def main():
     extra = args.qemu_args
     if extra[:1] == ['--']:
         extra = extra[1:]
-    tcg_mode = os.environ.get('PSP2_TCG_MODE', 'delayed-multi')
-    if tcg_mode not in ('single', 'multi', 'delayed-multi'):
-        parser.error('PSP2_TCG_MODE must be single, multi, or delayed-multi')
-    if tcg_mode in ('multi', 'delayed-multi'):
-        os.environ.setdefault('PSP2_EXPERIMENTAL_MTTCG', '1')
-    if tcg_mode == 'delayed-multi':
-        # No serialized prefix: the SEV progress rule covers the corelock barriers. The
-        # turns stay available for the hold through the SKBL's exit stub
-        #.
-        os.environ.setdefault('PSP2_MTTCG_DELAY_ROUNDS', '0')
-        # Idle cores sleep in WFI; a WFE retries until its event (and sleeps once
-        # the wait is long), which the SKBL's lone WFE and the SEV progress rule
-        # rely on.
-        os.environ.setdefault('PSP2_MTTCG_SPIN_WFE', '1')
+    # A host thread per Vita core; explicit -accel/-icount arguments replace it.
     if not any(arg in ('-accel', '-icount') or arg.startswith(('-accel=', '-icount='))
                for arg in extra):
         extra = ['-accel', 'tcg,thread=multi', *extra]
-    qemu_path = os.environ.get('QEMU', str(root / 'qemu/build/qemu-system-arm'))
-    bios_path = os.environ.get('BIOS', str(Path.home() / 'psvita-devkit-3.65/SLB2_dec/nsbl.bin'))
-    emmc = Path(os.environ.get('EMMC', 'build/emmc.img'))
+    explicit_machine = args.machine or os.environ.get('MACH')
+    firmware = args.firmware
+    if firmware is None and os.environ.get('FW_ROOT'):
+        firmware = Path(os.environ['FW_ROOT'])
+    if firmware is None and explicit_machine:
+        firmware = firmware_from_machine(explicit_machine)
+    if firmware is None:
+        parser.error('give --firmware or set FW_ROOT to your decrypted firmware tree')
+    firmware = firmware.expanduser().resolve()
+    machine_base = explicit_machine or full_secure_machine(parser, firmware)
+    qemu_path = require_file(parser,
+        args.qemu or os.environ.get('QEMU', root / 'qemu/build/qemu-system-arm'),
+        'QEMU executable', 'use --qemu or build qemu-system-arm')
+    bios_path = require_file(parser,
+        args.bios or os.environ.get('BIOS', firmware / 'SLB2_dec/nsbl.bin'),
+        'NSKBL BIOS', 'use --firmware or --bios')
+    emmc = args.emmc or Path(os.environ.get('EMMC', 'build/emmc.img'))
     base_disk = emmc if emmc.is_absolute() else root / emmc
-    drive = 'if=sd,format=raw,file=' + os.environ.get('EMMC', 'build/emmc.img')
+    base_disk = Path(require_file(parser, base_disk, 'eMMC image',
+                                  'use --emmc or run tools/mkemmc.py'))
+    drive = 'if=sd,format=raw,file=' + str(base_disk)
     msif_drive = []
-    if os.environ.get('MSIF'):
-        msif_drive = ['-drive', 'if=sd,index=2,format=raw,file=' + os.environ['MSIF']]
+    msif = args.msif or (Path(os.environ['MSIF']) if os.environ.get('MSIF') else None)
+    if msif:
+        msif = msif if msif.is_absolute() else root / msif
+        msif = require_file(parser, msif, 'memory-card image', 'use --msif')
+        msif_drive = ['-drive', 'if=sd,index=2,format=raw,file=' + msif]
     if (args.save_at_uart or args.loadvm) and not args.snapshot_disk:
         parser.error('--save-at-uart and --loadvm need --snapshot-disk')
     if bool(args.save_at_uart) != bool(args.snapshot):
@@ -251,7 +346,7 @@ def main():
     disk = identity = loadvm_meta = None
     if args.snapshot_disk:
         disk = args.snapshot_disk if args.snapshot_disk.is_absolute() else root / args.snapshot_disk
-        identity = snapshot_identity(qemu_path, bios_path, base_disk, extra)
+        identity = snapshot_identity(qemu_path, bios_path, base_disk, machine_base, extra)
         if not disk.exists():
             if args.loadvm:
                 parser.error(f'{disk} does not exist')
@@ -298,7 +393,7 @@ def main():
                 diagnostic_copy = Path(run_extra[option + 1])
                 run_extra[option + 1] = f'/dev/fd/{logs.writers["qemu"]}'
                 inherited.append(logs.writers['qemu'])
-            machine = os.environ.get('MACH', 'psp2')
+            machine = machine_base
             nvs = os.environ.get('SYSCON_NVS')
             if nvs:
                 if ',' in nvs:
@@ -319,27 +414,8 @@ def main():
             ]
             (dest / 'command.json').write_text(json.dumps(command, indent=2) + '\n')
             run_env = dict(os.environ)
-            renderer = None
-            if args.renderer_mode != 'disabled' and not run_env.get('PSP2_SGX_RENDER_SOCKET'):
-                renderer_socket = Path(tmp) / 'sgx-render.sock'
-                run_env['PSP2_SGX_RENDER_SOCKET'] = str(renderer_socket)
-                renderer_command = [
-                    os.environ.get('PYTHON', os.sys.executable),
-                    str(root / 'tools/sgx_vulkan_server.py'),
-                    '--socket', str(renderer_socket),
-                    '--work', str(dest / 'renderer'),
-                ]
-                renderer = subprocess.Popen(
-                    renderer_command, cwd=root,
-                    stdout=logs.writers['renderer'], stderr=logs.writers['renderer'],
-                    pass_fds=(logs.writers['renderer'],), env=run_env)
-                renderer_deadline = time.monotonic() + 30
-                while not renderer_socket.exists():
-                    if renderer.poll() is not None:
-                        raise RuntimeError(f'SGX renderer exited; see {dest / "renderer.log"}')
-                    if time.monotonic() >= renderer_deadline:
-                        raise TimeoutError('SGX renderer did not create its socket')
-                    time.sleep(.05)
+            if args.renderer_mode == 'disabled':
+                run_env['PSP2_SGX_RENDER'] = 'off'
             for source in ('iftu', 'sgx'):
                 frames = dest / 'frames' / source
                 frames.mkdir(parents=True)
@@ -371,8 +447,11 @@ def main():
                 'restored_from': loadvm_meta,
             }
             (dest / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
-            proc = subprocess.Popen(command, cwd=root, stdout=logs.writers['stdout'],
-                stderr=logs.writers['stderr'], pass_fds=tuple(inherited), env=run_env)
+            try:
+                proc = subprocess.Popen(command, cwd=root, stdout=logs.writers['stdout'],
+                    stderr=logs.writers['stderr'], pass_fds=tuple(inherited), env=run_env)
+            except BaseException:
+                raise
             logs.launched()
             proc_started = time.monotonic()
             # Allow monitor cleanup after the host capture budget, without
@@ -618,20 +697,7 @@ def main():
                 })
                 raise
             finally:
-                if proc.poll() is None:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait()
-                if renderer is not None and renderer.poll() is None:
-                    renderer.terminate()
-                    try:
-                        renderer.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        renderer.kill()
-                        renderer.wait()
+                stop_process(proc)
             logs.thread.join(timeout=10)
             if diagnostic_copy is not None:
                 import shutil
