@@ -33,15 +33,16 @@ class BootDevices(unittest.TestCase):
         cls.log = (work / 'qemu.log').open('w+')
         cls.addClassCleanup(cls.log.close)
         cls.proc = subprocess.Popen([
-            str(ROOT / 'qemu/build/qemu-system-arm'), '-M', 'psp2', '-smp', '4',
+            os.environ.get('QEMU', str(ROOT / 'qemu/build/qemu-system-arm')),
+            '-M', 'psp2', '-smp', '4',
             '-bios', os.environ.get('BIOS', str(Path(os.environ.get('FW_ROOT', Path.home() / 'psvita-devkit-3.65')) / 'SLB2_dec/nsbl.bin')),
             '-S', '-display', 'none', '-serial', 'null', '-accel', 'tcg,thread=single',
             '-icount', 'shift=0,sleep=off', '-d', 'guest_errors',
             '-drive', f'if=sd,index=2,format=raw,file={card}',
             '-qmp', f'unix:{work}/qmp,server=on,wait=off',
             '-qtest', f'unix:{work}/qtest,server=on,wait=off',
-        ], cwd=ROOT, stdout=cls.log, stderr=cls.log,
-           env=dict(os.environ, PSP2_SGX_TRACE="1", PSP2_SGX_REGION_INIT="1"))
+            *getattr(cls, 'extra_qemu_args', []),
+        ], cwd=ROOT, stdout=cls.log, stderr=cls.log)
         cls.addClassCleanup(cls.shutdown)
         for name in ('qmp', 'qtest'):
             deadline = time.monotonic() + 15
