@@ -18,6 +18,7 @@ import math
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -232,6 +233,33 @@ PRESS_BUTTONS = {
 }
 
 
+# deci4p_host.py's line for a LOADP create-process (0x00) or launch-title (0x06) reply that
+# carries an error.
+LAUNCH_FAILED = re.compile(r'LOADP reply 0x0[17] to 0x0[06] result (0x(?!0 )[0-9a-f]+ \([^)]*\))')
+
+
+def installed_title_launch(args):
+    return bool(args.launch and re.fullmatch(r'[A-Z0-9]{9}', args.launch[0]))
+
+
+def shell_gated_launch(args):
+    return installed_title_launch(args) or bool(args.launch_titleid)
+
+
+def launch_command(args):
+    command = list(args.launch)
+    if args.launch_titleid:
+        command.extend(['-titleid', args.launch_titleid])
+    return command
+
+
+def launch_args(args, chardev):
+    """deci4p_host.py's eager launch options; AppMgr launches wait for the shell."""
+    if not args.launch or chardev != 'usb-host' or shell_gated_launch(args):
+        return []
+    return ['--launch-after', str(args.launch_after), '--launch', *launch_command(args)]
+
+
 def press_schedule(presses, parser):
     """The machine's syscon-input schedule for --press BUTTON@SECONDS[:HOLD] options."""
     events = []
@@ -363,6 +391,18 @@ def main():
                              'carries SceDbgUsb\'s DECI4p stream to psp2-tooling\'s deci4p_host.py, a stand-in '
                              'for the PC\'s Target Manager (packets in deci4p.log). With --cp-emmc a '
                              'second stand-in answers the CP board\'s USB port (deci4p-cp.log)')
+    parser.add_argument('--deci-wait-ready', action='store_true',
+                        help='wait for genuine Vita USB manager readiness before sending startup DCMP')
+    parser.add_argument('--launch', nargs='+', metavar=('PATH_OR_TITLEID', 'ARG'),
+                        help='with --host0: have the Target Manager stand-in start this through '
+                             'LOADP, DECI4p\'s process loader, as psp2run does: a SELF path such as '
+                             'host0:/app/eboot.bin with its arguments, or an installed title ID')
+    parser.add_argument('--launch-after', type=float, default=0.0, metavar='SECONDS',
+                        help='wait this long before --launch; path launches count from LOADP opening, while '
+                             'installed-title and --launch-titleid launches count from the shell-ready UART milestone')
+    parser.add_argument('--launch-titleid', metavar='TITLEID',
+                        help='append LOADP -titleid TITLEID to a path launch, selecting AppMgr-managed '
+                             'process creation without relying on the shell application database')
     parser.add_argument('--host0-usb-ip', metavar='ADDR',
                         help="offer the Vita's own USB port over USB/IP at ADDR, such as "
                              'tcp:127.0.0.1:3240, instead of carrying it on a chardev. QEMU '
@@ -539,6 +579,13 @@ def main():
         host0 = (args.host0 if args.host0.is_absolute() else Path.cwd() / args.host0).resolve()
         if not host0.is_dir():
             parser.error(f'{host0} is not a directory')
+    if args.launch and not host0:
+        parser.error('--launch needs --host0')
+    if args.launch_titleid:
+        if not args.launch or installed_title_launch(args):
+            parser.error('--launch-titleid needs a path-form --launch')
+        if not re.fullmatch(r'[A-Z0-9]{9}', args.launch_titleid):
+            parser.error('--launch-titleid must be a nine-character title ID')
     if args.multi_usb_ip:
         if args.host0_usb_ip:
             parser.error('--multi-usb-ip and --host0-usb-ip both need the one USB/IP export')
@@ -683,6 +730,7 @@ def main():
                 for index in range(3):
                     cp_args += ['-serial', f'file:{dest / f"cp-uart{index}.log"}']
             target_managers = []
+            vita_control_path = None
             if args.multi_usb_ip:
                 machine += ',usb-ip=' + args.multi_usb_ip + ',usb-ip-bus=2'
                 host = args.multi_usb_ip.rpartition(':')[0].removeprefix('tcp:')
@@ -711,13 +759,20 @@ def main():
                 for chardev, log_name, vita_node in links:
                     socket_path = Path(tmp) / f'{chardev}.sock'
                     host_log_path = dest / f'{Path(log_name).stem}-host.log'
-                    # Buttons and touches go in here; tools/psp2_input.py is the client.
-                    control_path = dest / f'{Path(log_name).stem}-input.sock'
+                    # Only the Vita USB link accepts interactive controls. The CP link merely
+                    # relays DECI4p and does not need another Unix socket (whose path can also
+                    # exceed Linux's AF_UNIX limit inside a timestamped capture directory).
+                    control_path = (dest / f'{Path(log_name).stem}-input.sock'
+                                    if chardev == 'usb-host' else None)
+                    if control_path is not None:
+                        vita_control_path = control_path
                     with open(host_log_path, 'w') as host_log:
                         target_managers.append(subprocess.Popen(
                             [sys.executable, str(DECI4P_HOST), '--socket', str(socket_path),
                              '--log-dir', str(dest), '--log-name', log_name, '--vita-node', vita_node,
-                             '--control', str(control_path), '--host0', str(host0)],
+                             *(['--wait-for-ready'] if args.deci_wait_ready and chardev == 'usb-host' else []),
+                             *(['--control', str(control_path)] if control_path is not None else []),
+                             '--host0', str(host0), *launch_args(args, chardev)],
                             stdout=host_log, stderr=subprocess.STDOUT))
                     deadline = time.monotonic() + 10
                     while not socket_path.exists():
@@ -792,6 +847,8 @@ def main():
                 'sgx_slc': not args.no_slc,
                 'cp_emmc': cp_emmc,
                 'host0': str(host0) if host0 else None,
+                'title_launch_gate': ('vshbridge : shell ready'
+                                      if shell_gated_launch(args) else None),
                 'snapshot_disk': str(disk) if disk else None,
                 'save_at_uart': args.save_at_uart,
                 'snapshot': args.snapshot,
@@ -945,12 +1002,35 @@ def main():
                         stop_reason = None
                         try:
                             pending_inputs, input_outputs = list(input_commands), []
+                            title_ready_at = None
+                            title_launch_sent = False
                             shell_unlock = (ShellUnlock(args.unlock_after_shell)
                                             if args.unlock_after_shell is not None else None)
                             while True:
                                 iteration_started = time.monotonic()
                                 elapsed = iteration_started - started
                                 uart = (dest / 'uart.log').read_text(errors='replace')
+                                if (shell_gated_launch(args) and title_ready_at is None and
+                                        'vshbridge : shell ready' in uart):
+                                    title_ready_at = elapsed
+                                if (title_ready_at is not None and not title_launch_sent and
+                                        elapsed - title_ready_at >= args.launch_after):
+                                    if vita_control_path is None:
+                                        raise RuntimeError('AppMgr launch needs the Vita USB control socket')
+                                    with socket.socket(socket.AF_UNIX) as control:
+                                        control.connect(str(vita_control_path))
+                                        command_line = 'launch ' + ' '.join(launch_command(args)) + '\n'
+                                        control.sendall(command_line.encode())
+                                        reply = control.recv(0x1000).decode('utf-8', 'replace').strip()
+                                    (dest / 'launch-control.log').write_text(
+                                        f'host {elapsed:.3f}s after shell-ready: {command_line}{reply}\n')
+                                    title_launch_sent = True
+                                # A launch LOADP answered with an error ends the run: nothing
+                                # more will happen that the budget is waiting for.
+                                launch_failure = None
+                                if args.launch and (dest / 'deci4p.log').exists():
+                                    launch_failure = LAUNCH_FAILED.search(
+                                        (dest / 'deci4p.log').read_text(errors='replace'))
                                 matched = bool(until and until.search(uart))
                                 if matched and matched_at is None:
                                     matched_at = elapsed
@@ -959,7 +1039,9 @@ def main():
                                 virtual_ns = clock_value('virtual-time-ns') if clocks else None
                                 if virtual_ns is not None:
                                     virtual_elapsed = (virtual_ns - initial_virtual) / 1e9
-                                if args.seconds is not None and elapsed >= args.seconds:
+                                if launch_failure:
+                                    stop_reason = 'launch-failed ' + launch_failure.group(1)
+                                elif args.seconds is not None and elapsed >= args.seconds:
                                     stop_reason = 'host-budget-exhausted'
                                 elif args.guest_seconds is not None and virtual_elapsed >= args.guest_seconds:
                                     stop_reason = 'guest-budget-reached'
@@ -1131,4 +1213,7 @@ def main():
 
 
 if __name__ == '__main__':
+    # A SIGTERM (timeout, kill PID) would end Python without its finally blocks and leave
+    # QEMU's deci4p_host.py helpers running; as SystemExit it stops them first.
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
     main()

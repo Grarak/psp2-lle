@@ -117,6 +117,7 @@ class BootDevices(unittest.TestCase):
     def test_devkit_hardware_identity(self):
         self.assertEqual(self.read(0x402001a0), 0x01010100)
         self.assertEqual(self.read(0x402001d4), 0x00416000)
+        self.assertEqual(self.read(0xe3100000), 0x00000042)
 
     def test_devkit_physical_memory_boundaries_and_aliases(self):
         self.write(0x00000000, 0x11223344)
