@@ -6,9 +6,25 @@ import time
 import unittest
 
 from capture_logs import CaptureLogs
+from boot_capture import renderer_environment
 
 
 class Logs(unittest.TestCase):
+    def test_renderer_environment_records_only_relevant_settings(self):
+        settings = {
+            'VK_ICD_FILENAMES': '/owned/lvp.json', 'LP_NUM_THREADS': '4',
+            'GALLIUM_DRIVER': 'llvmpipe', 'MESA_LOADER_DRIVER_OVERRIDE': 'swrast',
+            'PERF_BUILDID_DIR': '/owned/perf', 'GALLIVM_DEBUG': 'perf',
+            'LP_NATIVE_VECTOR_WIDTH': '128',
+        }
+        environment = dict(settings, PRIVATE_TOKEN='do-not-record',
+                           SYSCON_NVS='/owned/private-nvs')
+        self.assertEqual(renderer_environment(environment), settings)
+        self.assertEqual(environment['PRIVATE_TOKEN'], 'do-not-record')
+
+    def test_renderer_environment_does_not_invent_defaults(self):
+        self.assertEqual(renderer_environment({}), {})
+
     def test_raw_streams_partial_lines_and_combined_order(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

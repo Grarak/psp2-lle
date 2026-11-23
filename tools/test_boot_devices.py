@@ -37,7 +37,7 @@ class BootDevices(unittest.TestCase):
             '-qmp', f'unix:{work}/qmp,server=on,wait=off',
             '-qtest', f'unix:{work}/qtest,server=on,wait=off',
         ], cwd=ROOT, stdout=cls.log, stderr=cls.log,
-           env=dict(os.environ, PSP2_SGX_TRACE="1"))
+           env=dict(os.environ, PSP2_SGX_TRACE="1", PSP2_SGX_REGION_INIT="1"))
         cls.addClassCleanup(cls.shutdown)
         for name in ('qmp', 'qtest'):
             deadline = time.monotonic() + 15
@@ -525,6 +525,49 @@ class BootDevices(unittest.TestCase):
         self.assertIn('material mask=00000041 isp=11223344 pds=55667788/abcdef01/12345678', trace)
         self.assertIn('SGX TA vertex pending at 00000010', trace)
         self.assertEqual(self.read(sgx + 0x12c), 0)
+
+    def test_sgx_experimental_region_init_uses_ta_mmu(self):
+        self.qmp('system_reset')
+        sgx = 0xe8400000
+        # TA directory 0 is valid; EDM directory 7 deliberately has no mapping.
+        self.write(sgx + 0xc78, 7)
+        self.write(sgx + 0xc84, 0x41000000)
+        self.write(0x41000010, 0x41001001)  # GPU VA 0x01000000
+        for core in range(4):
+            self.write(sgx + 0x821c + core * 0x4000, 0x01000000 + core * 0x10000)
+            for page in range(3):
+                # Noncontiguous physical pages expose linear-PA write mistakes.
+                self.write(0x41001000 + (core * 16 + page) * 4,
+                           0x41100001 + core * 0x10000 + page * 0x2000)
+        self.write(sgx + 0x208, 0x82010018)
+        self.write(sgx + 0x20c, 0x02010018)
+        self.write(sgx + 0x210, 0x1001d)
+        self.write(sgx + 0x214, 0x40)
+        self.write(sgx + 0x380, 1)
+        self.assertEqual(self.read(sgx + 0x118) & 0x20, 0x20)
+        for core in range(4):
+            base = 0x41100000 + core * 0x10000
+            self.assertEqual(self.read(base), 0x400)
+            # Driver LUT oracle: final valid header at byte offset 0x2acc.
+            self.assertEqual(self.read(base + 0x4000 + 0xacc), 0x9074e440)
+            self.assertEqual(self.read(base + 0x4000 + 0xad0), 0)
+        self.assertEqual(self.read(sgx + 0x12c), 0)  # no TA/3D completion
+        self.write(sgx + 0x114, 0x20)
+        self.write(0x41001000 + (3 * 16 + 2) * 4, 0)
+        self.write(0x41100000, 0xabcdef01)
+        self.write(sgx + 0x380, 1)
+        self.assertEqual(self.read(sgx + 0x118) & 0x20, 0)
+        self.assertEqual(self.read(0x41100000), 0xabcdef01)  # preflight prevented writes
+        self.write(0x41001000 + (3 * 16 + 2) * 4, 0x41134001)
+        # Firmware bootstrap uses two macrotiles per axis, boundary X2/Y2.
+        self.write(sgx + 0x208, 0x10010010)
+        self.write(sgx + 0x20c, 0x10010010)
+        self.write(sgx + 0x210, 0x1001)
+        self.write(sgx + 0x214, 0x100)
+        self.write(sgx + 0x380, 1)
+        self.assertEqual(self.read(sgx + 0x118) & 0x20, 0x20)
+        self.assertEqual(self.read(0x41100000 + 5 * 12), 0x90040404)
+        self.qmp('system_reset')
 
     def test_sgx_dpm_free_list_load_latches_pointers(self):
         base = 0xe8400000
