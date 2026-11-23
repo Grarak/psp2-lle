@@ -419,6 +419,21 @@ def main():
     parser.add_argument('--unlock-after-shell', type=float,
                         help='send an ordinary corner drag and notice tap after Shell-ready plus '
                              'this many guest seconds; uses QMP touch, not a firmware patch')
+    parser.add_argument("--secure-nvs-keys", type=Path, metavar="FILE",
+                        help="32-byte AES-XTS key pair from tools/mkqaf.py; normally selected "
+                             "automatically with the Qaf directory")
+    parser.add_argument('--msif-ecdsa-root', type=Path, metavar='FILE',
+                        help='0xe0-byte encrypted ECDSA table (tools/mkmsif.py root_table.bin) '
+                             'that replaces SceMsif\'s memory-card root as the module loads')
+    parser.add_argument('--msif-auth', type=Path, metavar='DIR',
+                        help='tools/mkmsif.py output directory; configures root_table.bin, '
+                             'media_key.bin, card_auth_key.bin and card_certificate.bin as one set')
+    parser.add_argument('--pristine', action='store_true',
+                        help="keep the eMMC image unchanged: the guest's writes go to a temporary "
+                             'overlay (snapshot=on) that is discarded when QEMU exits')
+    parser.add_argument('--first-boot', action='store_true',
+                        help="power on with the Syscon's stored date lost (syscon-rtc-lost=on), "
+                             'so the firmware runs its first-boot setup instead of the home screen')
     parser.add_argument('--touch', action='append', default=[], metavar='X,Y@SECONDS[:HOLD]',
                         help='place a front panel contact at screen pixel X,Y from this guest '
                              'second for HOLD seconds (default 0.5) through the Syscon HLE '
@@ -490,7 +505,7 @@ def main():
     base_disk = emmc if emmc.is_absolute() else root / emmc
     base_disk = Path(require_file(parser, base_disk, 'eMMC image',
                                   'use --emmc or run tools/mkemmc.py'))
-    drive = 'if=sd,format=raw,file=' + str(base_disk)
+    drive = 'if=sd,format=raw,file=' + str(base_disk) + (',snapshot=on' if args.pristine else '')
     msif_drive = []
     msif = args.msif or (Path(os.environ['MSIF']) if os.environ.get('MSIF') else None)
     if msif:
@@ -612,6 +627,8 @@ def main():
                 machine += ',syscon-input=' + input_schedule
             if contact_schedule:
                 machine += ',syscon-touch=' + contact_schedule
+            if args.first_boot:
+                machine += ',syscon-rtc-lost=on'
             cp_args = []
             if cp_emmc:
                 # The CP board's UARTs take the serial ports after the Vita's seven.
