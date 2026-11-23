@@ -47,6 +47,8 @@ class FrameVideoTest(unittest.TestCase):
                 qemu.write(record(0, 500_000_000, 90))
             summary = video.finish(700_000_000)
             self.assertNotIn('error', summary)
+            self.assertEqual((Path(tmp) / 'display-latest.ppm').read_bytes(),
+                             f'P6\n{W} {H}\n255\n'.encode() + bytes([90, 165, 7]) * (W * H))
             display, sgx = summary['sources']['display'], summary['sources']['sgx']
             self.assertEqual((display['video'], display['frames'], display['records']),
                              ('display.mp4', 8, 2))

@@ -281,6 +281,11 @@ class FrameVideo:
                         encoder = self.encoders[name] = Encoder(
                             self.directory, name, width, height, self.fps, self.ffmpeg)
                     encoder.add(guest_ns, pixels)
+                    if source == 0:
+                        latest = self.directory / 'display-latest.ppm'
+                        temporary = latest.with_suffix('.tmp')
+                        temporary.write_bytes(f'P6\n{width} {height}\n255\n'.encode() + pixels)
+                        temporary.replace(latest)
                     try:
                         metadata = json.loads(meta) if meta else None
                     except ValueError:

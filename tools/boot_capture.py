@@ -363,6 +363,9 @@ def main():
                         help='firmware root containing SLB2 and SLB2_dec (default: FW_ROOT)')
     parser.add_argument('--emmc', type=Path,
                         help='generated eMMC image (default: EMMC or build/emmc.img)')
+    parser.add_argument('--taihen', type=Path, metavar='DIR',
+                        help='isolated Enso ex/taiHEN image from tools/prepare_enso.py; '
+                             'runs the real guest boot payloads')
     parser.add_argument('--bios', type=Path,
                         help='NSKBL image override (default: FIRMWARE/SLB2_dec/nsbl.bin)')
     parser.add_argument('--machine',
@@ -449,12 +452,6 @@ def main():
                         help='start from this snapshot instead of from reset')
     parser.add_argument('--allow-incompatible-snapshot', action='store_true',
                         help='restore even if binary, bios, base disk or arguments changed')
-    parser.add_argument('--final-monitor', action='append', default=[], metavar='COMMAND',
-                        help='HMP command to run once the VM is stopped at the end (repeatable; '
-                             'output in final-monitor.txt). Debugging only: avoid device reads')
-    parser.add_argument('--final-memory', action='append', default=[], metavar='CPU:REG:WORDS',
-                        help='at the end, dump WORDS words of guest virtual memory at register REG '
-                             '(R00..R15) of CPU, e.g. 3:R13:128 for a kernel stack (final-monitor.txt)')
     parser.add_argument('--press', action='append', default=[], metavar='BUTTON@SECONDS[:HOLD]',
                         help='hold a button from this guest second for HOLD seconds (default 0.5) '
                              'through the Syscon HLE controls (repeatable); BUTTON is one of '
@@ -558,6 +555,19 @@ def main():
     bios_path = require_file(parser,
         args.bios or os.environ.get('BIOS', firmware / 'SLB2_dec/nsbl.bin'),
         'NSKBL BIOS', 'use --firmware or --bios')
+    taihen_manifest = None
+    if args.taihen:
+        if args.emmc or os.environ.get('EMMC'):
+            parser.error('--taihen cannot be combined with eMMC overrides')
+        args.taihen = args.taihen.expanduser().resolve()
+        try:
+            taihen_manifest = json.loads((args.taihen / 'manifest.json').read_text())
+            if (taihen_manifest['version'] != 1 or taihen_manifest['mode'] not in ('enso-ex', 'enso')
+                    or taihen_manifest['firmware'] != str(firmware)):
+                raise ValueError('unsupported manifest or firmware mismatch')
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            parser.error(f'invalid taiHEN preparation: {error}')
+        args.emmc = args.taihen / 'emmc.img'
     emmc = args.emmc or Path(os.environ.get('EMMC', 'build/emmc.img'))
     base_disk = emmc if emmc.is_absolute() else root / emmc
     base_disk = Path(require_file(parser, base_disk, 'eMMC image',
@@ -864,6 +874,7 @@ def main():
                 'sgx_slc': not args.no_slc,
                 'cp_emmc': cp_emmc,
                 'host0': str(host0) if host0 else None,
+                'taihen': taihen_manifest,
                 'title_launch_gate': ('vshbridge : shell ready'
                                       if shell_gated_launch(args) else None),
                 'snapshot_disk': str(disk) if disk else None,
@@ -1149,49 +1160,6 @@ def main():
                         second = monitor('info registers -a')
                         (dest / 'registers-stopped.txt').write_text(second)
                         uart = (dest / 'uart.log').read_text(errors='replace')
-                        sysmem = re.search(r'\[SceSysmem\s*\]:text=0x([0-9a-fA-F]+)', uart)
-                        barriers = [(0x51014a7c, 0x51014ab0, 0x51014b10)]
-                        if sysmem:
-                            text_base = int(sysmem[1], 16)
-                            barriers.append((text_base + 0x22b80, text_base + 0x22bb4, text_base + 0x22c20))
-                        for cpu, registers in re.findall(r'CPU#(\d+)(.*?)(?=CPU#|\Z)', second, re.S):
-                            monitor('cpu ' + cpu)
-                            # Acquire keeps lock in R04; release keeps it in R05.
-                            # Only follow pointers inside decoded barriers; arbitrary
-                            # registers may point at unsafe MMIO such as the GIC.
-                            pc = int(re.search(r'R15=([0-9a-fA-F]+)', registers)[1], 16)
-                            names = set()
-                            for acquire, release, end in barriers:
-                                if acquire <= pc < end:
-                                    names.add('R04' if pc < release else 'R05')
-                            for name in sorted(names):
-                                match = re.search(name + r'=([0-9a-fA-F]+)', registers)
-                                if match:
-                                    addr = int(match[1], 16)
-                                    # Avoid unaligned garbage and device space (GIC
-                                    # debug reads can crash QEMU). Normal RAM only.
-                                    if 0x1000 <= addr < 0x60000000 and addr % 4 == 0:
-                                        memory.append(f'CPU {cpu} {name} {addr:#x}\n' + monitor(f'x/4wx {addr:#x}'))
-                        memory.append('NSKBL physical lock\n' + monitor('xp/4wx 0x51028008'))
-                        (dest / 'memory.txt').write_text('\n'.join(memory))
-                        final = []
-                        cpu_registers = dict(re.findall(r'CPU#(\d+)(.*?)(?=CPU#|\Z)', second, re.S))
-                        for spec in args.final_memory:
-                            cpu, name, words = spec.split(':')
-                            match = re.search(name + r'=([0-9a-fA-F]+)', cpu_registers.get(cpu, ''))
-                            if not match:
-                                final.append(f'{spec}: no such register sample')
-                                continue
-                            addr = int(match[1], 16)
-                            # Guest RAM only; device space (GIC and friends) is not safe to read here.
-                            if not (0x1000 <= addr < 0xE0000000):
-                                final.append(f'{spec}: {addr:#x} is outside guest RAM, skipped')
-                                continue
-                            final.append(f'CPU {cpu} {name}={addr:#x}\n' + monitor(f'x/{int(words)}wx {addr:#x}'))
-                        for command_line in args.final_monitor:
-                            final.append(f'(monitor) {command_line}\n' + monitor(command_line))
-                        if final:
-                            (dest / 'final-monitor.txt').write_text('\n'.join(final))
                         result['final_uart_lines'] = len(uart.splitlines())
                         write_json(dest / 'result.json', result)
                         write_json(dest / 'milestones.json', module_milestones(uart))

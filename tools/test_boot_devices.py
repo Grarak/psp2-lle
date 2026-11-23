@@ -140,6 +140,35 @@ class BootDevices(unittest.TestCase):
             self.assertEqual(self.read(last), 0x0badf00d)
             self.assertEqual(self.read(outside), 0)
 
+    def test_syscon_boot_handoff_polling(self):
+        gpio = 0xe20a0000
+        spi = 0xe0a00000
+        pin = 1 << 4
+        saved_mask = self.read(gpio + 0x1c)
+        self.assertEqual(saved_mask & pin, 0)
+        self.assertEqual(self.read(gpio + 0x38) & pin, 0)
+        self.write(gpio + 0x0c, 1 << 3)
+        self.write(spi + 0x04, 0x0101)
+        self.write(spi + 0x04, 0xfc01)
+        self.write(spi + 0x10, 1)
+        self.write(gpio + 0x08, 1 << 3)
+        for gate in range(5):
+            self.assertEqual(self.read(gpio + 0x38 + gate * 4) & pin, pin)
+        self.assertEqual(self.read(gpio + 0x38) & ~self.read(gpio + 0x1c) & pin, pin)
+        self.write(gpio + 0x1c, saved_mask | pin)
+        self.assertEqual(self.read(gpio + 0x38) & ~self.read(gpio + 0x1c) & pin, 0)
+        self.assertEqual(self.read(gpio + 0x38) & pin, pin)
+        self.write(gpio + 0x1c, saved_mask)
+        for gate in range(5):
+            self.write(gpio + 0x38 + gate * 4, pin)
+            self.assertEqual(self.read(gpio + 0x38 + gate * 4) & pin, 0)
+        self.assertEqual(self.read(spi + 0x28), 7)
+        reply = [self.read(spi) for index in range(7)]
+        self.assertEqual(reply[1], 10)
+        self.assertEqual(self.read(spi + 0x28), 0)
+        self.write(spi + 0x10, 0)
+        self.write(gpio + 0x0c, 1 << 3)
+
     def test_pervasive_secure_command_completion(self):
         status = 0xe31000c0
         pending = 0
