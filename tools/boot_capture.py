@@ -237,6 +237,9 @@ def main():
     emmc = Path(os.environ.get('EMMC', 'build/emmc.img'))
     base_disk = emmc if emmc.is_absolute() else root / emmc
     drive = 'if=sd,format=raw,file=' + os.environ.get('EMMC', 'build/emmc.img')
+    msif_drive = []
+    if os.environ.get('MSIF'):
+        msif_drive = ['-drive', 'if=sd,index=2,format=raw,file=' + os.environ['MSIF']]
     if (args.save_at_uart or args.loadvm) and not args.snapshot_disk:
         parser.error('--save-at-uart and --loadvm need --snapshot-disk')
     if bool(args.save_at_uart) != bool(args.snapshot):
@@ -300,6 +303,8 @@ def main():
             if nvs:
                 if ',' in nvs:
                     parser.error('SYSCON_NVS path must not contain a comma')
+                if msif:
+                    require_removable_card_nvs(parser, nvs)
                 machine += ',syscon-nvs=' + nvs
             command = [
                 qemu_path,
@@ -307,7 +312,7 @@ def main():
                 '-bios', bios_path,
                 '-serial', f'file:/dev/fd/{logs.writers["uart"]}',
                 '-display', 'sdl' if args.renderer_mode == 'window' else 'none',
-                '-drive', drive,
+                '-drive', drive, *msif_drive,
                 '-qmp', 'unix:' + endpoint + ',server=on,wait=off', *run_extra,
                 # Restore paused, so the clocks can be checked against the snapshot first.
                 *(['-S', '-loadvm', args.loadvm] if args.loadvm else []),

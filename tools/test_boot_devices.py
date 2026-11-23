@@ -27,6 +27,9 @@ class BootDevices(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory(prefix='psp2-device-test-')
         cls.addClassCleanup(cls.tmp.cleanup)
         work = Path(cls.tmp.name)
+        card = work / 'memory-card.img'
+        with card.open('wb') as stream:
+            stream.truncate(8 * 1024 * 1024)
         cls.log = (work / 'qemu.log').open('w+')
         cls.addClassCleanup(cls.log.close)
         cls.proc = subprocess.Popen([
@@ -34,6 +37,7 @@ class BootDevices(unittest.TestCase):
             '-bios', os.environ.get('BIOS', str(Path(os.environ.get('FW_ROOT', Path.home() / 'psvita-devkit-3.65')) / 'SLB2_dec/nsbl.bin')),
             '-S', '-display', 'none', '-serial', 'null', '-accel', 'tcg,thread=single',
             '-icount', 'shift=0,sleep=off', '-d', 'guest_errors',
+            '-drive', f'if=sd,index=2,format=raw,file={card}',
             '-qmp', f'unix:{work}/qmp,server=on,wait=off',
             '-qtest', f'unix:{work}/qtest,server=on,wait=off',
         ], cwd=ROOT, stdout=cls.log, stderr=cls.log,
@@ -101,6 +105,34 @@ class BootDevices(unittest.TestCase):
 
     def write(self, addr, value):
         self.qtest(f'writel {addr:#x} {value:#x}')
+
+    def writeb(self, addr, value):
+        self.qtest(f'writeb {addr:#x} {value:#x}')
+
+    def test_devkit_hardware_identity(self):
+        self.assertEqual(self.read(0x402001a0), 0x01010100)
+        self.assertEqual(self.read(0x402001d4), 0x00416000)
+
+    def test_devkit_physical_memory_boundaries_and_aliases(self):
+        self.write(0x00000000, 0x11223344)
+        self.assertEqual(self.read(0x1f000000), 0x11223344)
+        self.write(0x1f000004, 0xa5a55a5a)
+        self.assertEqual(self.read(0x00000004), 0xa5a55a5a)
+        self.write(0x00008000, 0xdeadbeef)
+        self.write(0x1f008000, 0x55667788)
+        self.assertEqual(self.read(0x00008000), 0xdeadbeef)
+        self.assertEqual(self.read(0x1f008000), 0)
+
+        for first, last, outside in (
+            (0x1c000000, 0x1c1ffffc, 0x1c200000),
+            (0x1f840000, 0x1f85fffc, 0x1f860000),
+        ):
+            self.write(first, 0xcafebabe)
+            self.write(last, 0x0badf00d)
+            self.write(outside, 0x55667788)
+            self.assertEqual(self.read(first), 0xcafebabe)
+            self.assertEqual(self.read(last), 0x0badf00d)
+            self.assertEqual(self.read(outside), 0)
 
     def test_pervasive_secure_command_completion(self):
         status = 0xe31000c0
@@ -263,11 +295,98 @@ class BootDevices(unittest.TestCase):
         self.write(0xe310017c, 8)
         self.assertEqual(self.read(0xe3110f30), 4)
         self.assertEqual(self.read(0xe3110f50), 0)  # no VBUS/cable fabricated
-        self.assertEqual(self.read(0xe3110f40), 0)  # no memory card fabricated
+        self.assertEqual(self.read(0xe3110f40), 1)  # explicit MSIF card backing
         self.qmp('system_reset')
         self.assertEqual(self.read(0xe3110f30), 0)
         self.assertEqual(self.read(0xe3110f34), 0)
         self.assertFalse(self.irqs[0xaa - 32])
+
+    def test_msif_card_completion_contract(self):
+        msif = 0xe0900000
+        self.write(0xe31020b0, 1)  # ScePervasiveMsifClkGateEnableForDriver
+        self.write(0xe31010b0, 0)  # ScePervasiveMsifResetDisableForDriver
+        # The card-presence pin and idle status come from the attached MSIF
+        # device. SceMsif's handler ORs this status into its event flag.
+        self.assertEqual(self.read(0xe3110f40), 1)
+        self.assertEqual(self.read(msif + 0x38), 0x5000)
+        # A microcode command starts with bit 0 at +0x00. At completion the controller
+        # clears it, sets bit 2 there, leaves bit 6 of +0x08 over a zero exit code, which
+        # is what SceMsif's 0x810008cc wants, and raises SMSHC (INTID 61) as a level.
+        self.write(msif, 0xe1)
+        self.assertEqual(self.read(msif) & 5, 4)
+        self.assertEqual(self.read(msif + 0x08), 0x40)
+        self.assertEqual(self.read(msif + 0x38), 0x5000)
+        self.assertTrue(self.irqs[61 - 32])
+        # The handler acknowledges with bit 3, which takes bit 2 and the line down.
+        self.write(msif, 0xe8)
+        self.assertEqual(self.read(msif) & 0xc, 0)
+        self.assertFalse(self.irqs[61 - 32])
+
+    def test_msif_devnull_dma_source_is_zero_and_stateless(self):
+        # SceMsif uses 0x1d000000 as the DMA source for its card-format
+        # zero-fill helper. Lowio gates this 4 KiB aperture separately from
+        # the MSIF controller clock.
+        devnull = 0x1d000000
+        self.write(0xe3102178, 0x10)
+        for offset in (0, 0x40, 0xffc):
+            self.assertEqual(self.read(devnull + offset), 0)
+            self.write(devnull + offset, 0xa5a55a5a)
+            self.assertEqual(self.read(devnull + offset), 0)
+
+    def test_msif_firmware_writable_probe(self):
+        msif = 0xe0900000
+        self.write(0xe31020b0, 1)
+        self.write(0xe31010b0, 0)
+        program = [
+            0xa282, 0xe000, 0x4700, 0x0000, 0x4400, 0x03e8, 0x0204,
+            0x24a1, 0x7001, 0x8ab4, 0x8000, 0x7fff, 0xa085,
+            0x8460, 0x0000, 0xa094, 0xa2f6, 0x24a1, 0x7001,
+            0x8ab4, 0x4000, 0xbfff, 0xa085, 0x4600, 0x0100,
+            0x62a9, 0x0000, 0x8a00, 0x0100, 0xfeff, 0xa185,
+            0x4600, 0x0000, 0x62a9, 0xa2f8, 0x0005,
+        ]
+        self.write(msif + 0x02, 0)
+        for instruction in program:
+            self.qtest(f'writew {msif + 0x20:#x} {instruction:#x}')
+        self.write(msif + 0x02, 0)
+        self.write(msif, 0x61)
+        self.assertEqual(self.read(msif + 0x08), 0x40)
+        self.assertEqual(self.read(msif + 0x28) & 0xff, 1)
+        self.qtest(f'writew {msif + 0x30:#x} 0xc020')
+        for offset in range(0, 32, 4):
+            self.write(msif + 0x34, 0)
+        self.write(msif + 0x28, 0)
+        self.write(msif + 0x02, 0)
+        self.write(msif, 0x61)
+        self.assertEqual(self.read(msif + 0x28) & 0xff, 0)
+        self.qmp('system_reset')
+
+    def test_msif_sector_dma_round_trip(self):
+        msif, guest, sector = 0xe0900000, 0x40004000, 0x20
+        self.write(0xe31020b0, 1)
+        self.write(0xe31010b0, 0)
+
+        def command(opcode):
+            self.write(msif + 0x02, 0)  # reset command FIFO cursor
+            for byte in (opcode, 0, 1, 0, 0, 0, sector):
+                self.writeb(msif + 0x24, byte)
+            self.write(msif + 0x90, guest)  # SceMsifIoReq.addr, port 1
+            self.write(msif + 0x94, 0)
+            self.write(msif + 0x98, 0x80070080)
+            self.write(msif, 0xe1)
+            self.assertEqual(self.read(msif + 0x08), 0x40)  # ended, exit code 0
+            self.write(msif, 0xe8)
+
+        # Read and write block commands reach a card backing file through the
+        # physical descriptor port, never through host-only test plumbing.
+        for index in range(0, 0x200, 4):
+            self.write(guest + index, 0xa5000000 | index)
+        command(0x21)  # WRITE_DATA
+        for index in range(0, 0x200, 4):
+            self.write(guest + index, 0)
+        command(0x20)  # READ_DATA
+        for index in range(0, 0x200, 4):
+            self.assertEqual(self.read(guest + index), 0xa5000000 | index)
 
     def test_msif_firmware_program_dma_chain(self):
         msif, first, second, request = 0xe0900000, 0x40004000, 0x40006000, 0x40008000
