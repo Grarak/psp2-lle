@@ -215,7 +215,17 @@ ISP_ZLSCTL [hdr; dk]:
 | 23:21 | the load format |
 | 26:24 | the store format |
 
-- **The bases are offsets from BIF_ZLS_REQ_BASE (0x0CB0).** Sony writes 0 there.
+- **The bases are offsets from BIF_ZLS_REQ_BASE (0x0CB0).** Sony writes 0 there; a driver that
+  sets it to its scene window's base keeps its depth buffers inside that window.
+- **Depth and stencil kept from one render to the next**: I24ZI8S load and store (formats 1, the
+  stencil in the word: SLOADEN and SSTOREEN, the separate stencil's bases off), linear rows,
+  EXTERNALZBUFFER, FORCEZLOAD and FORCEZSTORE. Every dEQP GLES2 stencil case and a draw over a
+  glFlush came out right [dk: android-zsplit].
+- **A tile no primitive reaches is skipped whole**: its colour keeps what memory held (a
+  launcher's earlier frames showed in the tiles a frame did not draw in) [dk: android-ui], so its
+  depth and stencil are most likely not stored either: a clear that draws nothing would leave
+  them to the next render's load. That driver's depth and stencil clears reach every tile with a
+  quad [inferred].
 - **A tile loads or stores only with FORCEZLOAD/FORCEZSTORE or its region header's
   ZLOADENABLE/ZSTOREENABLE**; ZSTOREEN with EXTERNALZBUFFER and no force stores nothing.
 - **Layout**: (ZLSEXTENT + 1) tiles a row: rows of samples linear, or with the tiled bits 32x32-
