@@ -123,5 +123,13 @@ issue 0x4B.
 A raw area of type 0xD at 0x400000, size 0x400000 — the media ID — and an exFAT partition of
 type 0x8, `ux0`, from 0x800000. The exFAT metadata starts at sector 0x4000.
 
+`ux0` has two FATs and two allocation bitmaps (TexFAT's layout, `NumberOfFats` 2), and the Vita OS
+keeps only the pair `VolumeFlags.ActiveFat` names: on a DevKit's 7652 MiB card, 32 KiB clusters,
+the other pair differed from it in 116173 FAT entries and 202100 bitmap bits, its bitmap missing
+most files' clusters. A writer outside the Vita OS reads and writes only the active pair. On the
+same card 45067 clusters (1.4 GB) were marked used that no file held: what forced power-offs
+during the Vita OS's own writes leave, which only a file system check gives back. The Vita OS
+counts them as used. [dk: an image of the whole card, read raw from Linux]
+
 On a console without internal `ux0` storage Syscon NVS byte 0x486 is 0xFF and `ux0` comes only
 from the card ([Syscon](syscon.md#nvs)).
