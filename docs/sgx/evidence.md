@@ -93,7 +93,7 @@ with the recording.
 | vertex-secondary | a game pass dumped vertex by vertex | a secondary program's own loads may land late |
 | light-noise | a game's lit pass | a load past the declared registers |
 | ta-overlap | Sony's firmware traced during a boot; the test driver running the TA over the 3D | which registers Sony writes during a 3D; one parameter buffer; broadcast invalidates only |
-| raw64-pds, etc1a4-split | a game's texture copies | a pixel PDS needs a USE issue; 64-bit reads and pixels; P4's nibble order; untile correctness |
+| raw64-pds, etc1a4-split | a game's texture copies | a pixel PDS's last issue must be marked last; 64-bit reads and pixels; P4's nibble order; untile correctness |
 | clipper-planes | a game with user clip planes | the clipper lockup and clip planes; the debug bus |
 | clipper | a test program flooding the clipper | the lockup's triggers; the guard band |
 | crashes | a game's frame, replayed | the lockup depends on the TE split; SPLIT_MODE |
@@ -125,6 +125,7 @@ with the recording.
 |---|---|---|
 | linux-sgx | a Linux GPU driver of our own (for an Android port) on the DevKit, rounds over two days, each stop dumped by SceGpuEs4's register list | DMS_CTRL, multi-core event latching, per-core clocks at a job's end, SLC request races, VDM batch numbers, a microkernel polling for a render |
 | android-ptla | that Linux driver's 2D jobs, run by its microkernel: copies of parts of twiddled surfaces, whole ones queued from two address spaces, downscales of random texels in six formats checked channel by channel, and its renders' ends with DPM_3D_MEM_FREE in and out of MASTER_EVENT_PDS_ENABLE | part of a twiddled surface leaves the 2D unit busy; MASTER_PTLA_STATUS; the pending event-program start (2D completion, 3D memory free); the downscale's filter |
+| android-pdsreuse | that Linux driver: 3000 and 4000 renders into four targets of different sizes with five pixel program shapes, each waiting for the GPU so the next took the addresses of the one before; in the second set two thirds without a clear, drawing half the target over its load; every pixel read back against a copy on the CPU | the per-kick PDS invalidates keep reused addresses right; a lone texture read with TEXLASTISSUE starts a pixel task |
 | android-texcost | that Linux driver's fixed scenes timed by the master's EMU counters, the performance counters read around them: one 960x544 quad of a plain colour, of a texture, of a texture times a colour, of two textures, of a texture at a computed coordinate, and 4096 textured quads; varyings iterated in 4D and in 2D, the first read issued by the PDS, its texel converted to F32, F16 or not at all | an F32-converted read costs the shading over three times an F16 or unconverted one; 2D iterators; the texture read counters count issued reads; the USSE count's calibration holds |
 | android-cubes | that Linux driver's cube textures under dEQP's texture cases: mipmapped cubes of 4 and 8 texels a side with their faces touching (the 8-texel one in 2 KiB slots too), every face drawn and compared | small mipmapped cubes' faces touch |
 | eot2x | libgxm's 2x MSAA traced | libgxm resolves 2x in the PBE |

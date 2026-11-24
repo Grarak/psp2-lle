@@ -16,7 +16,7 @@ lists the causes found, then how a stop was read.
 | USSE code rewritten at an address that has run, without USE_CACHE and an SLC flush and invalidate | old or mixed code runs: wrong pictures, a microkernel that stops | both invalidates | [dk: draws-7, mk-sv-temps] |
 | DMS_CTRL left at its reset value | no vertex task served, TA_FINISHED never comes | Sony's value before each run | [dk: linux-sgx] |
 | a vertex secondary USSE program without a leading PHAS | the TA never finishes: vertex tasks queued on every core, nothing reaches the MTE | opening it with a PHAS | [dk: vertex-phas] |
-| a pixel PDS program with no USE issue | the 3D never finishes | a USE iterator with USELASTISSUE in every pixel program | [dk: raw64-pds] |
+| a pixel PDS program whose last issue is not marked last (a read without TEXLASTISSUE, no USE issue) | the 3D never finishes | USELASTISSUE on the last iterator, or TEXLASTISSUE on a read with none after it | [dk: raw64-pds] |
 | a program with three phases, or a second kill in its second phase | the GPU locks | one kill, in a first phase of its own | [dk: console-runs] |
 | the tile's last emit with NOADVANCE | the render never ends | NOADVANCE on every emit but the last | [dk: eot-task] |
 | an odd OOFF in an emit | the 3D hangs | even values | [dk: pbe-emits] |

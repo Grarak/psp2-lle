@@ -129,9 +129,13 @@ program computes `base + index × stride` with `mul` and DMAs the attributes wit
 
 A pixel program's PDS program starts the task, then issues its inputs ([tsp.md](tsp.md)):
 
-- **A pixel PDS program must issue a USE iterator with USELASTISSUE.** A program that issues
-  texture reads alone never starts its pixel task, and the 3D never finishes. Issue the iterator
-  after the textures to keep the texels first [dk: raw64-pds].
+- **A pixel PDS program's last issue must be marked last**: USELASTISSUE on a USE iterator, or
+  TEXLASTISSUE on a texture read with no iterator after it. A program whose only issue was a read
+  without TEXLASTISSUE (`0x0000F100`: TC0, RHW, no USE issue) never started its pixel task, and
+  the 3D never finished [dk: raw64-pds]. A read alone with TEXLASTISSUE starts it: a background
+  object that loads its target through one read (`0x0000F800`) restored every pixel in about two
+  thirds of 4000 renders [dk: android-pdsreuse], as libgxm's `0x0000F900` reads alone ([tsp.md](tsp.md)).
+  Issue an iterator after the textures to keep the texels first [dk: raw64-pds].
 - **The issues fill the primary attributes in PDS order**, and within one DOUTI the iterator
   comes before its texel [dk: raw64-pds; fw: libpaf's programs].
 - **An issued texture read needs TEXTUREDEPENDENCY** (DOUTU word 1 bit 3): without it the
@@ -194,6 +198,13 @@ What breaking it looks like: a kick runs an old program over memory that has cha
 In one case the thread ran without its first instructions, stored through a junk register, the
 MMU faulted outside the page table, and the thread kept its USE slot (DM_SLOT 0xAAAAAAAB): every
 later kick queued behind it, and only a power cycle cleared it [dk: resident].
+
+**A TA's and a 3D's programs are dropped by the per-kick invalidates.** With INV_CSC and INV0 or
+INV1, waited on through PDS_CACHE_STATUS, before every TA and 3D, 7000 renders that each reused
+the addresses of the one before with other programs (other per-draw PDS code and data, another
+pixel event program's data) ran the new ones, every pixel right [dk: android-pdsreuse]. The
+caching above is of an event program kicked by register; the pixel event program's code there
+was one constant, never rewritten.
 
 So:
 - **A taken-over GPU starts with the system's programs cached** at addresses about to be reused:

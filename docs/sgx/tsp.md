@@ -14,9 +14,9 @@ read, or both [hdr; fw: libgxm's and libpaf's programs]:
 |---|---|
 | USEISSUE | the varying: TC0-TC9 (0-9), V0 10, V1 11, FOG 12, POSITION 13, ZABS 14, NONE 15 |
 | USEDIM, USEFORMAT | 2D or 4D, F32 or F16 |
-| USELASTISSUE | the last USE issue; required ([pds.md](pds.md)) |
+| USELASTISSUE | the last USE issue; the program's last issue carries it or TEXLASTISSUE ([pds.md](pds.md)) |
 | USEPERSPECTIVE (bit 24) | see below |
-| TEXISSUE, TEXPROJ, TEXLASTISSUE | the texture read: its coordinate set, RHW (perspective-correct) or T (projected), the last texture issue |
+| TEXISSUE, TEXPROJ, TEXLASTISSUE | the texture read: its coordinate set, RHW (perspective-correct) or T (projected), the last texture issue (the program's last when no iterator follows) |
 | flat shading | per-vertex flat modes beside Gouraud |
 
 Words seen: `0x0E40000F` (TC0 to the program, 2D, F32, last; no texture), `0x0E400900` (TC0 to
