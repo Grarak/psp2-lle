@@ -223,6 +223,15 @@ Everything below was measured on the DevKit with event programs of our own
   2.7 times as fast as one, more threads or other pipes add nothing. The register bus, not the
   issue rate, is the bound.
 - **A task polling a register keeps core 0's PDS and USE clocked** (CLKGATESTATUS 0x8880).
+- **An enabled event that latches while a task runs starts its program only after the task**,
+  and until then core 0's PDS clock reads busy (CLKGATESTATUS bit 7): a task that polls for that
+  clock never sees it idle. Seen with TWOD_COMPLETE ([ptla.md](ptla.md)) and with
+  DPM_3D_MEM_FREE: a render's end that waited for PIXELBE_END_RENDER by event and then polled the
+  cores' pixel clocks ran out at core 0 (0x8880) when a small render's pages were free before
+  the poll's first read, in two runs of two; the run after it had IR0 MP3DMEMFREE alone. With
+  the event's bit out of MASTER_EVENT_PDS_ENABLE and the event polled in EVENT_STATUS, the same
+  renders ended [dk: android-ptla]. An event a task polls for must not be one that starts the
+  event program.
 - **Do not wait for a render inside a task.** A driver whose job code polled for the 3D on core
   0's USSE saw the wait run out at 275 ms while cores 1-3 had finished, and core 0 finished a few
   milliseconds after the poll gave up [dk: linux-sgx]. That the poll took the pipe
