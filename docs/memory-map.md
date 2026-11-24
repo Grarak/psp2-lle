@@ -182,3 +182,22 @@ NSKBL programs the L2 cache controller with +0x100 control = 1, +0x104 auxiliary
 = 2. The secure kernel loader prints "L2 Cache is defective" when ScePervasiveMisc +0x004 bit 1
 is set. The kernel context-switches the debug registers and writes the ThumbEE and Jazelle
 registers.
+
+**Non-cacheable mappings and the L2.** The auxiliary value leaves the shared attribute override
+(bit 22) off, and the register takes writes from the secure world only. The controller then
+treats a *shareable* non-cacheable access as cacheable without allocation: a read is answered
+from any line it holds of the page, a write goes to the line and to memory. Memory a device
+writes (the GPU) reads stale through a shareable non-cacheable mapping wherever a line exists
+(DevKit, Linux, the GPU driver's 2D-unit test):
+
+- the lines left from zeroing a page through its cached mapping: every 32 bytes read as zeros
+  until the line was evicted, with the page cleaned but not invalidated;
+- single lines filled later, during the reads: in a loop reading 130 KiB that the GPU kept
+  rewriting, a few 32-byte lines in 100 s read what the GPU had written several copies before,
+  for half a second and more, while the GPU read the same bytes back right. What fills them
+  was not found.
+
+A *non-shareable* non-cacheable mapping (the page table entry's S bit clear) passes the L2:
+pages straight from zeroing read right with no cache maintenance, and 2 x 6000 rounds of the
+loop read no stale word, against stale lines in both runs of it through shareable mappings.
+Linux maps everything shareable on SMP, write-combined mappings included.
