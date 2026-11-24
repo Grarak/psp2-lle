@@ -27,10 +27,10 @@ writes from a driver of our own count around a render, read as deltas [dk: pipe-
 
 | Select (group, signal) | Razor's name [sdk: razor_hud.h] | What a count is |
 |---|---|---|
-| 1, 0 | USSE processing | **3.8 fragment-instructions** (3.79-3.88 over four passes whose fragments and instructions were known, 17 to 48 million fragment-instructions): times 3.8 it is the work a pass ran, over 16 pipes' clocks the pipes' use |
+| 1, 0 | USSE processing | **3.8 fragment-instructions** (3.79-3.88 over four passes whose fragments and instructions were known, 17 to 48 million fragment-instructions): times 3.8 it is the work a pass ran, over 16 pipes' clocks the pipes' use. A 960x544 quad counted 144,893 with one ALU instruction a pixel and 404,979 with three; the phase marker and its NOP did not show [dk: android-texcost] |
 | 0x2C, 1 | rasterised pixels before hidden surface removal | a triangle's piece in a tile, rasterised |
 | 0x2C, 0xF and 0x2C, 0xA | rasterised output pixels, samples | a piece sent on to be shaded (equal without multisampling) |
-| 0x64, 0 and 0x44, 0 | dependent and non-dependent texture read requests | not calibrated |
+| 0x64, 0 and 0x44, 0 | dependent and non-dependent texture read requests | **both count the reads the PDS issues, one a pixel pair**: 261,888 over a 960x544 quad (356,352 when 4096 quads tile it), the same in both; a program's own reads (SMP) count 0 in either [dk: android-texcost] |
 | 0, 0 | | TA clocks |
 | 0, 0x18 | | a per-render count, equal on every core (12,957 where the tiles held 16,900 pieces) |
 
@@ -54,9 +54,20 @@ EUR_CR_TIMER is in [registers.md](registers.md).
 - **SKIPINV** clear costs 21-24% under blending and overdraw, nothing when opaque.
 - **Temporaries**: 40 against 4 cut a dependent chain to a quarter; eight blended layers cost 388 µs
   with 0 and 802 µs with 32. An opaque layer does not notice ([usse.md](usse.md)).
-- **A texture read the PDS issues costs nothing beyond the draw's rate**, whatever its layout,
-  format, size, blend or declared registers; three cost no more than one in a small pass
-  [dk: texperf, texperf-scenes].
+- **A texture read the PDS issues costs nothing beyond the draw's rate** under libgxm, whatever
+  its layout, format, size, blend or declared registers; three cost no more than one in a small
+  pass [dk: texperf, texperf-scenes]. Those reads were F16 (`tex2D<half4>`) and libgxm's plain
+  rectangle cost 4.3 ns a pixel.
+- **Its conversion does cost, at a faster pass's rate.** A 960x544 quad's 3D took 81.1k cycles a
+  frame in a plain colour and, with one issued read of a 256-texel-square U8888 texture as the
+  colour, 98.4k converted to F16 (two words), 98.2k unconverted (one word) and 139.6k converted to
+  F32 (four words): the F32 read costs over three times the others. Over 4096 quads tiling the
+  same target 138.2k against 198.7k; with a second, dependent read 231.8k against 276.4k. A pass
+  bound by its program (a texture times a colour: three ALU instructions a pixel) did not change
+  [dk: android-texcost].
+- **Varyings iterated in 2D** where they are texture coordinates (S and T, two words) rather than
+  4D: 2% less 3D for a lone coordinate, 21% for a coordinate beside a 4D colour, nothing for
+  passes bound elsewhere [dk: android-texcost].
 - **Program switches** between layers cost nothing; sixteen programs interleaved in a tile cost
   0.5% more than one.
 - **Writing depth from the program** (depth feedback) cost a W-buffered pass 36-42 ms against 13 ms

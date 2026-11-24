@@ -82,7 +82,9 @@ register 0xFF ([usse-instructions.md](usse-instructions.md)).
   rectangle whose program is one issued read ran within 0.08 ns a pixel of a plain colour, for
   LINEAR, SWIZZLED and TILED, U8888 and A8, 16x64 to 256x256, stretched or 1:1, bilinear,
   blended, and with 0-64 temporaries declared [dk: texperf]. Three issued reads cost no
-  more than one in a small pass [dk: texperf-scenes].
+  more than one in a small pass [dk: texperf-scenes]. Those reads were converted to F16; **an
+  F32 conversion (four words) costs over three times an F16 or unconverted one**, in a pass
+  fast enough to show it ([performance.md](performance.md)) [dk: android-texcost].
 - **An issued read needs TEXTUREDEPENDENCY** in DOUTU ([pds.md](pds.md)).
 - **A dependent read** (SMP in the program) returns after a `wdf`, and its latency is hidden only
   by other tasks in flight ([usse.md](usse.md)).
