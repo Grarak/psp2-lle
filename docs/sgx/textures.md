@@ -61,6 +61,13 @@ textures again at bind time, so control words written directly reach the hardwar
 - **A mipmapped cube face is its whole chain to 1x1 whatever the clamp**, in a slot rounded up to
   2 KiB (U8888 faces 2048, 6144 and 22528 bytes apart at 16, 32 and 64 texels); without mipmaps
   the faces touch [dk: hwtex-cube-mips].
+- **Up to 8 texels a side a mipmapped cube's faces touch too**, each its chain's bytes after the
+  one before: U4U4U4U4 faces 170 bytes apart at 8 texels (levels 0 and 1 of every face compared)
+  and 42 at 4, U8 faces 21 apart at 4 (level 0 of every face). The 8-texel cube laid out in 2 KiB
+  slots read zeros for the second face [dk: android-cubes]. The PowerVR driver has the same
+  rule: slots above 8 texels for uncompressed texels, above 16 for PVRTC (sgxdefs.h
+  `EURASIA_TAG_CUBEMAP_NO_ALIGN_SIZE`); 4-byte texels at 8 and under and the PVRTC limit were
+  not run here. Such faces of 1- and 2-byte texels do not start on words.
 - **ETC1 and U8 cubes place their faces the same way**: an ETC1 face its blocks in SWIZZLED order.
   Without mipmaps the faces touch (16 to 512 texels a side); with them, 2 KiB slots (64 and 128 a
   side). Checked by drawing every face of random cubes against copies of the same cubes as U8888
