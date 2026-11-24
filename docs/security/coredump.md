@@ -52,6 +52,32 @@ Two of the notes hold further SCECAF containers:
   master registers, 399 registers across the four GPU cores, and 109 debug-multiplexer selections,
   behind a short descriptor.
 
+## A kernel core file
+
+A data or prefetch abort in a system call or kernel thread reboots the console; SceCrashDump
+then spends about 100 s at the next boot writing `ux0:data/psp2core-SceKernelProcess.spsp2dmp`
+(49 MB on a DevKit) and a 240-byte `crash_report.caf`. The container opens with the same keys as
+a process core. Its ELF has five notes: COREFILE_INFO, SYSTEM_INFO, HW_INFO, BUILD_VER_INFO and
+KERNEL_INFO, whose descriptor (after 12 bytes) is a second ELF core:
+
+| Part of the inner ELF | Contents |
+|---|---|
+| note 0x1000 | firmware version, a page-table base, 48 bytes of wrapped key material |
+| note 0x1001 | the physical addresses of the pages in the second LOAD |
+| note 0x1100 | the last 4 KiB of the TTY, in plain text |
+| note 0x1200 | the crash report, in plain text (below) |
+| LOAD, 36 MiB | physical memory from 0x40200000 |
+| LOAD | the pages note 0x1001 lists |
+
+**The memory image stays encrypted** with the boot's session key (its bytes are uniform noise;
+[Cmep](cmep.md) has the key's path), so stacks and data cannot be read. **The crash report is
+enough to place a fault**: the three hash words the TTY's `*** Kernel DABT Exception at CPUn
+<...>` line prints, then up to twenty return addresses found on the faulting stack, each as the
+stack address that held it, the address, and the module's fingerprint and base (the fingerprint
+is a word found in the module's decrypted ELF, which names the module); then r0-r12, sp, lr, pc,
+the status registers with DFSR and DFAR, and one module by name with its fingerprint and base
+(the module whose system call the thread was in, in the one report read).
+
 Outside development mode, after writing the file, SceShell shows "Saved Core File" with the path
 and keeps the crashed process until the dialog is closed
 ([Console types](../console-types.md#firmware-behaviour)).
