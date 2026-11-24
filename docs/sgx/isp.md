@@ -23,6 +23,7 @@ copies A and B into every block ([parameter-format.md](parameter-format.md)).
 | 27:25 | PASSTYPE | 0 opaque, 1 translucent, 2 punch-through, 3 mask update, 5 depth feedback: libgxm's SceGxmPassType values are this field [sdk; dk: draws-5] |
 | 24:22 | DCMP: the depth compare | libgxm's SceGxmDepthFunc values are this field: 0x01C00000 is ALWAYS [sdk; dk: zls-stencil] |
 | 20 | DWRITEDIS: no depth write | [dk: renders-h] |
+| 11 | 2SIDED: back faces take the back words (4-6) | without it every primitive takes the front words, whatever its winding [hdr; dk: android-stencil] |
 | | the object type | a line block's word is a triangle's with 0x8000 added; points are sprites [dk: ta-rules] |
 | 9 | BPRES: ISP B present | |
 | 8 | CPRES: ISP C present | without it the ISP ignores ISP C [dk: stencil] |
@@ -43,8 +44,11 @@ faces; the shell's full-screen draws `0x03C00200` [fw trace: ta-overlap].
 | 7:0 | write mask |
 
 The operations, 3 bits each, are KEEP, ZERO, REPLACE, INCR, DECR, INVERT, INCR_WRAP, DECR_WRAP.
-Measured: ALWAYS and EQUAL; KEEP, REPLACE and ZERO; masks 0xFF; the other compares, operations
-and masks, the fail paths and the back-face words were not [open].
+Every compare, operation, mask and fail path, and the back-face words with 2SIDED, hold up in
+dEQP's GLES2 stencil cases: 211 of 222 pass, the rest unsupported or a stencil kept across
+renders [dk: android-stencil]. The PowerVR driver sets 2SIDED only when the faces' stencil states
+differ and nothing is culled; with culling it puts the drawn face's state in the front words
+[sdk: DDK opengles2/validate.c].
 
 ISP B's contents were not decoded [open].
 
