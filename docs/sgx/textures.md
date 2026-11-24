@@ -78,6 +78,8 @@ textures again at bind time, so control words written directly reach the hardwar
   three coordinates (CDIM 2) [dk: hwtex].
 - **Each axis spans its size rounded up to a power of two, P**: texels from the size up to P read
   the last column or row, and REPEAT and MIRROR wrap over P, not the size.
+- **LINEAR wraps at the size itself**: 5x3, 6x4, 4x3 and 7x8 textures drawn point-sampled over
+  coordinates −1 to 2 with REPEAT and with MIRROR came back texel for texel [dk: android-npotwrap].
 - **None of these is a layout of x-first 8x8 tiles** (x in the low bit of their Morton order).
   Read as a SWIZZLED texture 8 texels wide, though, a texture of such tiles is its tiles
   stacked, each one transposed: a copy to a readable layout is a draw of plain quads with
