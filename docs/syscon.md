@@ -197,7 +197,8 @@ a routine to the scratchpad at 0x1F000000 and runs it on the calling core with i
 5. Push the raw packet C0 00 05 mode mask-low mask-mid mask-high checksum into SPI0 (mode 1 and
    mask 0xFF7FFD observed), raise GPIO0 port 3, wait for port 4, drop port 3 and spin.
 
-Ernie then cuts the SoC's power. The other cores are left spinning in ScePower. On the next power
+Ernie then cuts the SoC's power. The other cores are left spinning in ScePower: SGI 10 had each
+save its context and call SMC 0x10F, which returns, before core 0 went on. On the next power
 button press Ernie powers the SoC again, First and Second Loader run, and the secure kernel loader
 takes the resume path ([Boot](boot/README.md#resume)).
 
@@ -214,6 +215,25 @@ Measured on a DevKit, 0x0801 sent with an ordinary Syscon driver cold-resets the
 **Resume.** Firmware 3.65 resumes each non-secure CPU with its saved SCTLR, CPACR, TTBR0, TTBCR,
 VBAR, CONTEXTIDR and thread ID registers. It installs DACR 0x55555555, and passes the saved TTBR1,
 CONTEXTIDR and DACR in r0–r2 instead of restoring TTBR1 and DACR directly.
+
+**From a payload the Vita OS started** (bare metal, the Vita OS gone; DevKit, firmware 3.65):
+
+- SMC 0x11A works for the cold reset (type 2). Its power-off (0) and soft reset (0x11) never
+  happen: the SMC does not return and the power stays on, with the context in scratchpad
+  +0x0C, 0x089E, 0x0011 read and SPI0 left clean as ScePower leaves them. Entering the SMC
+  stops the other cores.
+- The non-secure side sends the same 0x00C0 packet itself, through the ordinary handshake or
+  the secure routine's own (every GPIO0 gate masked, the raw statuses polled). Ernie answers
+  status 0x28, result 0, and cuts the power within milliseconds; mode 0x11 brings it back,
+  mode 0 with no wake source leaves it off.
+- The secure kernel loader then resumes with a context from outside the Vita OS: its own TTBR0
+  table (identity, with the scratchpad at 0 and 0x80000000 and 0xE2000000 mapped for the
+  trampoline), VBAR and a function every core is called at.
+- The memory steps cannot be done from there: SceEmcTop is secure only (an external abort,
+  DFSR 0x1008). Without self refresh, the DRAM kept a 77 KiB image across every soft reset
+  measured: 11, the last 5 checked by a sum of the image.
+- The memory card stays powered across a soft reset in the state its last driver left;
+  power it off first (0x089B) for a new handshake.
 
 ## The microcontroller
 
