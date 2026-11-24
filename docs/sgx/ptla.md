@@ -28,9 +28,19 @@ microkernel, and checking every destination word [dk: ptla]; Sony's use traced
   the probe's directory, every stream ran [dk: ptla].
 - **One stream can hold many blits**: 64 blits under one FLUSH did not stall it
   [dk: frame-costs].
-- PTLA_STATUS read 0 before every FLUSH and after completion; MASTER_PTLA_REQUEST counts up per
-  transfer (what it counts was not decoded) [dk: ptla]. Sony's watchdog samples it
-  ([microkernel.md](microkernel.md)).
+- MASTER_PTLA_STATUS (0x4178) read 0 before every FLUSH and after completion;
+  MASTER_PTLA_REQUEST (0x417C) counts up per transfer (what it counts was not decoded)
+  [dk: ptla]. Sony's watchdog samples it ([microkernel.md](microkernel.md)).
+- **A stream the unit cannot run leaves it busy for good**, with its completion raised all the
+  same: after a copy of part of a twiddled surface (below), TWOD_COMPLETE was set,
+  MASTER_PTLA_STATUS read 1 for as long as it was polled (200 ms and 2 s), MASTER_PTLA_REQUEST
+  read the rectangle's width (7 and 12), and a USSE program's stores of the next stream's words to
+  MASTER_PTLA_SLAVE_CMD_0 never returned [dk: android-ptla]. A driver that polls
+  MASTER_PTLA_STATUS for 0 after the completion sees it at once.
+- **With TWOD_COMPLETE among the events that start core 0's event program, a program that polls
+  for it leaves that start pending**: core 0's CLKGATESTATUS read 0x880 (the PDS busy) for a
+  whole 200 ms poll by the same program afterwards [dk: android-ptla]. Either the completion's
+  work runs from the event, as Sony's, or the event is left out of MASTER_EVENT_PDS_ENABLE.
 
 ## The command stream
 
@@ -53,7 +63,7 @@ and its mask, and the BLIT flags below [dk: ptla].
 
 | Feature | Measured |
 |---|---|
-| **Layouts** (surface word bits 23:22) | 0 strided; 1 32x32 tiles, row-major inside; 2 Morton with y in the low bit. Both round-trip to linear exactly |
+| **Layouts** (surface word bits 23:22) | 0 strided; 1 32x32 tiles, row-major inside; 2 Morton with y in the low bit. Both round-trip to linear exactly, **whole surfaces only**: a twiddled surface's rectangle starts at (0, 0) with a power-of-two width and height (every side from 1 to 64 measured), a tiled one's at (0, 0) in multiples of 32. The PowerVR driver's 2D transfers refuse anything else, tiled to twiddled and back too, and copy twiddled to twiddled as strided (PVR_PSP2 `sgxtransfer_2d.c`; of these only the twiddled part below was run). Part of a twiddled surface (7x2 at x 1 of an 8x8, 12x5 at (1, 1) of a 16x16) leaves the unit busy for good [dk: android-ptla] |
 | **Formats** | 8888 (6), 565 (3), 4444 (1), 1555 (2), 2101010 (13), RAW32 (17), U8 (0), S8 (14), U88 (4), 888 (5) |
 | **Conversions** | narrowing truncates; 2101010's 10-bit channels are c << 2 \| c >> 6 and its alpha the top two bits; U8, S8, U88 and 888 store the low 1, 1, 2 and 3 bytes of the 8888 word (S8 equals U8 byte for byte) |
 | **Byte copies** | a U8 to U8 copy moves bytes exactly, from and to any byte: from surface addresses a word apart, SRCOFF's x and the destination's x count the bytes past them. Nine copies of 1 to 9000 bytes (source and destination offsets 0 to 3, CDRAM and main memory, one reading what the one queued before it wrote) matched byte for byte with the bytes around them untouched [dk: byte-copies] |
