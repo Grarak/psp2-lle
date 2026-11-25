@@ -109,8 +109,16 @@ interfaces, Pervasive +0x160 and +0x164, in reset.
 with go, and repeats the enable sequence. There are no mode-register commands and no +0x24 = 3:
 this is a self-refresh exit.
 
-`SceCdramForDriver` also exports SMCs 0x118 and 0x119 (NIDs 0x2D728EBF and 0x0657FC1B), which the
-developer wiki guesses are self refresh entry and exit. No 3.65 module imports them.
+`SceCdramForDriver` also exports SMCs 0x118 and 0x119 (NIDs 0x2D728EBF and 0x0657FC1B): self
+refresh entry and exit, as the developer wiki guesses. SceDriverTzs's handlers do what the suspend
+routine does: 0x118 writes +0x24 = 0x10 and waits for bit 5 when bit 5 is clear; 0x119 writes
++0x24 = 0 when bit 5 is set. No 3.65 module imports them. SMC 0x117 runs its sequence once: a
+second call (libbaremetal's `cdram_enable` after the Vita OS's) returns without touching the
+controller.
+
+**From the non-secure side** (Linux through `/dev/mem`, DevKit): both LPDDR2 controllers end a
+read with an external abort, as SceEmcTop does; Pervasive reset +0x160 and +0x164 and BaseClk
++0x90 and +0x94 read 0.
 
 **Use.** SceProcessmgr makes two partitions of it: ScePhyMemPartGameCdram at 0x20000000, 112
 MiB, and ScePhyMemPartShellCdram at 0x27000000, 16 MiB. libgxm puts its parameter buffer in CDRAM

@@ -221,10 +221,17 @@ CONTEXTIDR and DACR in r0–r2 instead of restoring TTBR1 and DACR directly.
 
 **From a payload the Vita OS started** (bare metal, the Vita OS gone; DevKit, firmware 3.65):
 
-- SMC 0x11A works for the cold reset (type 2). Its power-off (0) and soft reset (0x11) never
-  happen: the SMC does not return and the power stays on, with the context in scratchpad
-  +0x0C, 0x089E, 0x0011 read and SPI0 left clean as ScePower leaves them. Entering the SMC
-  stops the other cores.
+- No SMC 0x11A has taken effect: not the cold reset (a bare-metal payload, 2026-09-22; Linux,
+  tbk125), the power-off or the soft reset (0x11, from the boot loader after Linux and at its
+  first start, before it sets anything up). The SMC does not return, the power stays on and the
+  CP board logs no power event; the context was in scratchpad +0x0C, 0x089E sent and SPI0 left
+  clean as ScePower leaves them, 0x0011 read, the displays stopped or the call made 100 ms
+  after the last Syscon reply. The handler sets a flag in the secure per-core data (0xEC060048)
+  that stops the other cores, so a core left to watch SPI0 and GPIO0 stops too. The HDMI
+  picture, read out of CDRAM, turns black at the call with the HDMI link up: the routine most likely gets
+  through CDRAM's self refresh, and Ernie never sees its packet, so it stops in the LPDDR2
+  steps or the handshake. ScePower's other cores call SMC 0x10F before core 0's 0x11A; no
+  payload has.
 - The non-secure side sends the same 0x00C0 packet itself, through the ordinary handshake or
   the secure routine's own (every GPIO0 gate masked, the raw statuses polled). Ernie answers
   status 0x28, result 0, and cuts the power within milliseconds; mode 0x11 brings it back,
