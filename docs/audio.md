@@ -57,8 +57,15 @@ SrcMix units get a shorter sequence: gate on, then a clear of the reset bit (alr
 SrcMix2 is gated off again at the end of boot; it is the microphone path's converter and is
 enabled when that is used.
 
-At the same initialisation `SceAudio` writes BaseClk (0xE3103000) +0x210 = 1 and Pervasive Gate
-+0x190 = 1. Neither changes afterwards.
+At the same initialisation `SceAudio` writes BaseClk (0xE3103000) +0x210 = 1 and Pervasive Misc
+(0xE3100000) +0x190 = 1 (`ScePervasiveForDriver_A1D2E440`, which writes through the Misc base);
+the gate page reads as zero from +0x190 up. Neither changes afterwards.
+
+The Vita OS's suspend leaves the I2S units and converters held in reset and gated off, with BaseClk
++0x70 at 0: whatever runs after it brings every unit up again. A unit touched while gated off or in
+reset stops the core with an external abort. DMAC4's reset and gate (+0x60) are secure registers:
+they read as 0 from the Vita OS's kernel and from Linux, writes from either do not stick, and
+DMAC4 runs regardless.
 
 ## I2S
 
@@ -97,6 +104,12 @@ the middle of I2S7's sequence:
 | 8 | I2S7 +0x18, +0x24, +0x20 | 1, 1, 2 | I2S7 slave set-up |
 | 9 | I2S7 +0x04 | 1 | I2S7 now runs as a slave |
 | 10 | I2S7 +0x24 | read | end of I2S7 |
+
+### Read-back
+
+After the enable sequence +0x08 and +0x0C read 0x100 and 0x100 on I2S3 and 0x103 and 0x101 on
+I2S7, and I2S7's +0x14 reads 1; I2S3's +0x18 reads 7 though nothing writes it. +0x00 and +0x04 read
+as 0. The values are the same under the Vita OS and after the same sequence from Linux.
 
 ### Interrupts
 
@@ -151,6 +164,10 @@ its DSP program and coefficients (registers 0x2000 and up) and the routing scrip
 headphone is chosen inside the codec, not by selecting another I2S unit. The audio interface format
 (R7) and the FLL (R155 and up) are never written, so the codec stays an I2S slave clocked from
 MCLK. On the handheld the system volume is applied in the codec.
+
+Under the Vita OS the DevKit's codec reads as a WM8962 (R15 0x6243, customer ID 0, revision D in
+R1): R7 is 0x0002, an I2S slave with 16-bit words, and R8 0x01E4 keeps SYSCLK on. Sony's driver
+picks another register script for customer ID 1.
 
 Each press of a volume button writes the codec's headphone volume (R2, R3, left and right) and
 speaker volume (R40, R41) once, one step per press: the speaker goes 0xED, 0xEC, 0xEB downwards.
@@ -279,6 +296,26 @@ output chain, and its mode picks that chain's destination:
 | 2 | a RAM buffer, or the null page until one is supplied | Bluetooth (output device 16), drained by SceAVConfig's Bluetooth audio thread |
 
 Stream 1's mode only enables the capture of +0x240.
+
+**Pacing.** Each side of a channel waits on a request ([DMA controllers](dmac.md#the-command-word)):
+the destination's in command bits 23:19, the source's in 18:14, with the burst each moves in the
+tag's block size word. Tags read from a playing DevKit:
+
+| Channel | Path | Command | Block size |
+|---|---|---|---|
+| 0 | RAM → SrcMix0 input A | 0x1A80000 | 0x00100000 |
+| 2 | SrcMix0 output → SrcMix1 input B | 0xC54000 | 0x00100010 |
+| 5 | SrcMix1 output → I2S7's FIFO | 0xA5C000 | 0x00800010 |
+| 5 | SrcMix1 output → SPDIF | 0xDDC000 | 0x01000010 |
+
+The second tag of each buffer adds the completion interrupt (bit 12). `SceAudio` ORs the output's
+request into channel 5's base command 0x5C000: 0xA00000 for I2S7, 0x900000 for I2S4, 0xD80000 for
+SPDIF. The DevKit with HDMI connected plays in mode 1 (SPDIF); `SceAudioForDriver_AC9383D0(0, 0)`
+moves the next buffers to I2S7.
+
+I2S needs no converter: from Linux, with only the I2S enable sequence above, memory into I2S7's
+FIFO with command 0xA00000 and a destination burst of 0x80 runs at 48 kHz (9,600 bytes in 48.7 ms,
+192,000 in 998.8 ms). Without the burst the transfer stops after 64 bytes.
 
 **Capture.** The microphone runs the other way: I2S1's FIFO, DMAC4, SrcMix2, DMAC4, a ring buffer.
 Its chain names the destination by virtual address.

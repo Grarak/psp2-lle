@@ -46,15 +46,15 @@ DMAC5's clock: 1 = 41, 2 = 83, 3 = 133, 4 = 166 MHz.
 | +0x0C | command |
 | +0x10 | source key ring slot |
 | +0x14 | IV pointer, or the SHA context pointer |
-| +0x18 | block size |
+| +0x18 | block size; on DMAC4 the bursts a request moves: bits 31:16 the destination's, 15:0 the source's, in bytes |
 | +0x1C | control: write 1 to start a one-shot transfer, 0 to cancel |
-| +0x20 | chain start: the physical address of the first tag |
+| +0x20 | chain start: the physical address of the first tag with bit 0 set; writing it starts the chain |
 | +0x24 | status |
 | +0x28 | interrupt status: bit 0 complete, bit 1 error; write the value back to clear |
 | +0x2C, +0x30 | coherency masks (data, IV) |
 | +0x34 | the fill value of SET |
 | +0x3C | the current random number generator output (DMAC5): a new word on every read |
-| +0x40–+0x48 | source, destination and length of a failed operation |
+| +0x40–+0x48 | source, destination and length of a failed operation; on a running DMAC4 chain +0x48 holds the bytes the current tag has left (with its modulo fields) |
 | +0x4C | the address of the tag being executed |
 
 SceKernelDmacMgr's interrupt handler walks its own list of tags and compares each tag's physical
@@ -84,7 +84,7 @@ A tag is eight words, and the chain ends at a next pointer of 0xFFFFFFFF:
 | +0x10 | source key ring slot |
 | +0x14 | IV or SHA context |
 | +0x18 | block size |
-| +0x1C | next tag |
+| +0x1C | next tag, its address with bit 0 set |
 
 ## The command word
 
@@ -95,6 +95,8 @@ A tag is eight words, and the chain ends at a next pointer of 0xFFFFFFFF:
 | 9:8 | key size: 0 = 64, 1 = 128, 2 = 192, 3 = 256 bits |
 | 11:10 | hash mode: 0 one-shot digest, 1 init, 2 result, 3 update |
 | 12 | raise the completion interrupt for this tag |
+| 18:14 | DMAC4: the request the source waits on; 0 none |
+| 23:19 | DMAC4: the request the destination waits on; 0 none |
 | 24, 25 | source, destination coherent with the L2 cache |
 | 26, 27 | IV read, IV write coherent |
 | 28 | the destination is a key ring slot, not an address |
@@ -144,5 +146,24 @@ gate controls that the secure SceKernelIntrMgr configures.
 SceKernelDmacMgr writes the masks 0xFFFF, 0, 0, 0 at start and again on resume, so every channel
 completes on gate 0. Before it stops a channel it clears that channel's bit in all four masks.
 Its gate handler walks all sixteen bits of the summary it reads.
+
+**Requests.** On DMAC4 each side of a transfer may wait on a peripheral's request: the
+destination's in command bits 23:19, the source's in 18:14, each moving the burst that the block
+size register gives for that side. `SceAudio`'s tags use:
+
+| Request | As destination | As source | Burst |
+|---|---|---|---|
+| 0x14 | I2S7's FIFO | | 0x80 |
+| 0x15 | SrcMix0 input A | SrcMix0 output | 0x10 |
+| 0x16 | SrcMix0 input B | | 0x10 |
+| 0x17 | SrcMix1 input A | SrcMix1 output | 0x10 |
+| 0x18 | SrcMix1 input B | | 0x10 |
+| 0x19 | SrcMix2 input A | SrcMix2 output | 0x10 |
+| 0x1A | SrcMix2 input B | | 0x10 |
+| 0x1B | the SPDIF port | | 0x100 |
+
+Memory into I2S7's FIFO on request 0x14 runs at the sample rate with a destination burst of 0x80
+(192,000 bytes in 998.8 ms at 48 kHz, from Linux on the DevKit). With a burst of 0, 0x10 or 0x100
+the transfer moves 32 to 64 bytes and stops.
 
 The audio paths and their channel assignments are in [Audio](audio.md#the-sample-data-path).
