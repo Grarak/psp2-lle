@@ -88,7 +88,7 @@ example. 0x0001 with no data is the four bytes 01 00 01 FD, words 0x0001 and 0xF
 
 | Byte | Content |
 |---|---|
-| 0 | Ernie's status byte. Bit 6 is downloader mode; bits 2, 3 and 5 trigger notifications |
+| 0 | Ernie's status byte. Bit 6 is downloader mode, bit 3 power online (an AC adapter or USB power, `SceSysconForDriver_9DA2A5AB`); SceSyscon keeps the byte of every reply, and changes of bits 2, 3 and 5 trigger notifications |
 | 1 | only in the checksum |
 | 2 | length: 2 + the number of payload bytes |
 | 3 | result: bit 5 set means the command failed, and the caller gets 0x80250200 \| result |
@@ -137,8 +137,11 @@ boot here.
 | 0x0103 | multi-connector information | 4 bytes | captured 0x0004FF00. Byte 1 is remapped: 0x65 → 4, 0x55 → 5, 0x51 → 2, 0x60 → 0, otherwise 0xFF |
 | 0x0130 | | 4 bytes | only when hardware information bit 3 is set |
 | 0x0380, 0x038A, 0x0390 | touch panel device information | | the touch panels are on Ernie, not on the SoC; also 0x0392, 0x0393, 0x03A0–0x03A4, 0x03B0–0x03B4, 0x03AC, 0x03BC |
-| 0x0800 | USB information | 2 bytes | 0x0040 on a PS Vita, 0x0060 on a PS TV |
+| 0x0800 | power and battery status | 2 bytes | bit 6 a battery (ScePower ignores it on hardware information 0x31xxxx), bit 1 charging, which ScePower believes only while the power is online. 0x0040 on a PS Vita and the DevKit examined, 0x0060 on a PS TV |
 | 0x0801 | cold reset | none | below |
+| 0x0900, 0x0901, 0x0902 | battery: remaining capacity (mAh), voltage (mV), charge (percent) | up to 4 bytes | SceSyscon sends these to Syscon newer than 0x70503, 0x0802 and 0x0803 before. The DevKit examined, full on its adapter: 2212, 4169, 100 |
+| 0x0981, 0x0982, 0x0983 | battery: temperature (0.01 °C), design capacity (mAh), current (mA, signed 16 bits) | | 0x08A0–0x08A2 up to 0x70503; 0x0984 is the time to empty and 0x0985 the state of health (two bytes). The DevKit: 29.9 °C, 0, 0 |
+| 0x098A | battery: full capacity (mAh) | | what ScePower takes the remaining capacity's share of. The DevKit: 2212 |
 | 0x088E | voltage control | none | the boot sends 0x2201 and then 0x2902 |
 | 0x089E | announce the resume context | | below |
 | 0x1080, 0x1081 | NVS run mode | none | |

@@ -100,6 +100,7 @@ tool starts with `--host0`.
 | `robin-bt` | the id of a chardev the WLAN/Bluetooth chip's Bluetooth function talks H4 over (`boot_capture.py --bt-hci SOCKET`) |
 | `syscon-rtc-lost` | power on with the battery-backed date lost, so the firmware runs its first-boot setup |
 | `hdmi` | a TV on the HDMI port |
+| `ac-power`, `battery-level` | an AC adapter on the multi connector (Syscon's power-online bit, default on) and the battery's charge in percent (default 100); the gauge otherwise answers what the DevKit's full battery does ([Syscon](syscon.md#commands)) |
 | `frame-stream`, `frame-stream-fps` | record the display and every SGX render to a file, on the guest clock |
 | `audio-stream` | record the PCM written to the audio ports, with guest timestamps |
 | `camera-front`, `camera-back` | framed YUV 4:2:2 input for the cameras, a file or a FIFO (`tools/camera_frame.py`) |
