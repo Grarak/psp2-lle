@@ -384,8 +384,8 @@ def main():
                         help='give the WLAN/BT module\'s Bluetooth function a radio: H4 over this '
                              'Unix socket')
     parser.add_argument('--uart1-socket', metavar='PATH',
-                        help='with --cp-emmc, also serve the Vita\'s UART1 on this Unix socket '
-                             'for input; uart1.log still gets the output')
+                        help='also serve the Vita\'s UART1 on this Unix socket for input; '
+                             'uart1.log still gets the output')
     parser.add_argument('--cp-emmc', type=Path,
                         help='DevKit CP board eMMC from tools/mkcpemmc.py (default: CP_EMMC); adds '
                              'the CP board, logging its UART0-2 to cp-uart0.log..cp-uart2.log. Runs '
@@ -758,18 +758,18 @@ def main():
             if args.bt_hci:
                 machine += ',robin-bt=bthci'
                 bt_args = ['-chardev', f'socket,id=bthci,path={args.bt_hci},reconnect-ms=500']
-            cp_args = []
+            # The Vita's UART1 (a DevKit's line to the CP, Linux's console=ttyS1 on
+            # every model) goes to uart1.log.
+            uart1 = ['-serial', f'file:{dest / "uart1.log"}']
+            if args.uart1_socket:
+                # Also a socket to type into.
+                uart1 = ['-chardev', f'socket,id=uart1,path={args.uart1_socket},server=on,'
+                                     f'wait=off,logfile={dest / "uart1.log"}',
+                         '-serial', 'chardev:uart1']
+            cp_args = uart1
             if cp_emmc:
                 # The CP board's UARTs take the serial ports after the Vita's seven.
-                # snapshot=on keeps the CP's writes out of the built image.  The
-                # Vita's UART1 (a DevKit's line to the CP, Linux's console=ttyS1)
-                # goes to uart1.log.
-                uart1 = ['-serial', f'file:{dest / "uart1.log"}']
-                if args.uart1_socket:
-                    # Also a socket to type into.
-                    uart1 = ['-chardev', f'socket,id=uart1,path={args.uart1_socket},server=on,'
-                                         f'wait=off,logfile={dest / "uart1.log"}',
-                             '-serial', 'chardev:uart1']
+                # snapshot=on keeps the CP's writes out of the built image.
                 cp_args = ['-drive', f'if=sd,index=3,format=raw,snapshot=on,file={cp_emmc}',
                            *uart1, *(['-serial', 'null'] * 5)]
                 for index in range(3):
