@@ -53,7 +53,7 @@ DMAC5's clock: 1 = 41, 2 = 83, 3 = 133, 4 = 166 MHz.
 | +0x28 | interrupt status: bit 0 complete, bit 1 error; write the value back to clear |
 | +0x2C, +0x30 | coherency masks (data, IV) |
 | +0x34 | the fill value of SET |
-| +0x3C | the current random number generator output |
+| +0x3C | the current random number generator output (DMAC5): a new word on every read |
 | +0x40–+0x48 | source, destination and length of a failed operation |
 | +0x4C | the address of the tag being executed |
 
@@ -114,6 +114,12 @@ use the SHA context at +0x14. PFS authenticates `files.db` with a one-shot HMAC.
 
 DMAC5 has two external key registers of 0x40 bytes, at +0x200 for channel 0 and +0x280 for
 channel 1.
+
+**DMAC5 under a bare-metal payload.** After the Vita OS has suspended into a payload, DMAC5
+keeps register writes and +0x3C gives a new word on every read, with ScePervasiveGate +0x64
+and BaseClk +0x1F0 reading 0 and no SMC made. A one-shot RNG operation (command 4, 0x40
+bytes) does not start there: status and interrupt status stay 0. SceSblSsMgr's own draw is a
+tag chain through SceKernelDmacMgr.
 
 ## DMAC5's key ring
 

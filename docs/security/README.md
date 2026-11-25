@@ -82,6 +82,7 @@ and is described in [Secure module scheduler](smsched.md). The rest are direct s
 | 0x106 | write `ScePervasive2` +0xFC0: Pervasive2 access modes |
 | 0x10C | copy a block of bus registers into shared memory |
 | 0x110 | `smc_bus_set_state(bus, command)`: command 0 stop, 1 start, 2 LCD DMAC init. Bus 0 is the GPU power domain, bus 1 the wake-up enumerator, bus 2 the PSP-emulation / Venezia block |
+| 0x113 | switch a DMAC's clock gate: r0 the gate register (ScePervasiveGate +0x50 + 4n), r1 on or off; SceLowio's DMAC gate functions. From a bare-metal payload with the MMU off it returns 1 and the register still reads 0 |
 | 0x114 | set a secure clock selector (main bus and the GPU crossbar) |
 | 0x117 | initialise the CDRAM (EmcTop) controller |
 | 0x11A | `smc_set_power_mode`: reboot, hibernate, and the cold-reset / power-off Syscon sequence |
