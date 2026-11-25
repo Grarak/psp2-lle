@@ -107,3 +107,9 @@ tool starts with `--host0`.
 | `usb-host`, `usb-ip`, `usb-bus`, `usb-ip-bus` | a PC on the Vita's USB port: a character device or USB/IP, and which port |
 | `cp-usb` | the PC at the far end of the CP board's USB cable |
 | `virtual-time-ns`, `next-virtual-event-delay-ns`, `arm-instruction-count` | read-only clocks for tools |
+
+Two environment variables print what a driver does, on the guest clock, to stderr:
+`PSP2_CAMERA_TRACE=1` the camera sensors' I2C transfers and the CSI and CIF register writes, and
+`PSP2_IFTU2_TRACE=1` the first four IFTU2 jobs' registers. Running the Vita OS's Camera
+application (`--launch NPXS10004`) under both gives SceCamera's start sequence and its conversion
+job.
