@@ -318,4 +318,24 @@ FIFO with command 0xA00000 and a destination burst of 0x80 runs at 48 kHz (9,600
 192,000 in 998.8 ms). Without the burst the transfer stops after 64 bytes.
 
 **Capture.** The microphone runs the other way: I2S1's FIFO, DMAC4, SrcMix2, DMAC4, a ring buffer.
-Its chain names the destination by virtual address.
+Its chain names the destination by virtual address. I2S1 comes up as I2S7 does, a slave of I2S3
+(the same register values). Read on the DevKit while a voice port recorded: channel 6 carries
+I2S1's FIFO (0xE0430100) into SrcMix2 input A in 128-byte tags, command 0xCB9000 (destination
+request 0x19, source request 0x0E: I2S1) with block size 0x00100080, and channel 8 SrcMix2's output
+to the ring. From Linux, I2S1's FIFO read straight into memory on request 0x0E with a 0x80-byte
+source burst records at 48 kHz; I2S1 carries the codec's ADC as stereo frames.
+
+**The microphones.** `SceAudioIn` asks `SceCodec` for one of three input set-ups
+(`SceCodecForDriver_C1DB7BAF`), each a short register script on the WM8962's input side:
+
+| Mode | Input | R0 / R1 | R0x20 / R0x21 | R0x25 / R0x26 | R0x22 |
+|---|---|---|---|---|---|
+| 0 | IN1L through the left input PGA | R0 0x127 | R0x20 0x20 | R0x25 0x18, R0x26 0 | 8 (left PGA to MIXINL) |
+| 1 | IN1R through the right input PGA | R1 0x127 | R0x21 0x20 | R0x26 0x18, R0x25 0 | 1 (right PGA to MIXINR) |
+| 2 | IN4L through the left input PGA | R0 0x119 | R0x20 0 | R0x25 0x11, R0x26 0 | 8 |
+
+R0x11D gets 2 (modes 0 and 2) or 3 (mode 1). `SceAudioIn` starts in mode 2; `SceAVConfig` sets 0 for
+the built-in microphone and 1 when its output device is 0x400 (a headset with a microphone), and
+other values for the PS TV and USB and Bluetooth inputs. A DevKit recording through a voice port
+left mode 0 in the codec: IN1L, the left PGA at 0x27, MIXINL at 4, ADCL; the right input off, and
+MICBIAS off.

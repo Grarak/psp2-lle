@@ -153,6 +153,7 @@ size register gives for that side. `SceAudio`'s tags use:
 
 | Request | As destination | As source | Burst |
 |---|---|---|---|
+| 0x0E | | I2S1's FIFO | 0x80 |
 | 0x14 | I2S7's FIFO | | 0x80 |
 | 0x15 | SrcMix0 input A | SrcMix0 output | 0x10 |
 | 0x16 | SrcMix0 input B | | 0x10 |
