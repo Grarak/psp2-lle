@@ -17,8 +17,12 @@ The machine boots a decrypted 3.65 firmware tree unmodified, on four Cortex-A9 c
   machine;
 - on a DevKit with its CP board, the board's own boot loaders and Linux on a fifth ARM core.
 
-Two machine types exist: `psp2`, the DevKit (1 GiB, the 512 MiB LPDDR2SUB, Tool identity) and
-`psp2-pch1000`, the retail PCH-1000 (512 MiB, retail identity).
+Three machine types exist: `psp2`, the DevKit (1 GiB, the 512 MiB LPDDR2SUB, Tool identity),
+`psp2-pch1000`, the retail PCH-1000 (512 MiB, retail identity), and `psp2-pch2000`, the retail
+PCH-2000: the PCH-1000 with hardware information 0x00805038 (USS-1001) and hardware information
+2 = 7, an LCD on SPI2 that answers SceLcd's identification, and its backlight on I2C bus 1. The
+firmware then loads SceLcd instead of SceOled; the picture shows while the panel is on and the
+backlight lit.
 
 ## Devices
 
@@ -30,11 +34,11 @@ Two machine types exist: `psp2`, the DevKit (1 GiB, the 512 MiB LPDDR2SUB, Tool 
 | UART0–6 | 0xE2030000 + n × 0x10000 | the register file; receive is wired to a character device |
 | SD hosts | 0xE0B00000, 0xE0C00000, 0xE0C10000, 0xE0C20000 | eMMC, game card, the WLAN/Bluetooth SDIO card, an empty fourth host |
 | Timers | 0xE20B1000, 0xE20B7000 | the long-range and word timers, the system time |
-| SPI0–2, GPIO0–1 | | Syscon on SPI0 with the GPIO handshake, the motion port, the OLED panel; GPIO interrupt gates |
+| SPI0–2, GPIO0–1 | | Syscon on SPI0 with the GPIO handshake, the motion port, the OLED or LCD panel; GPIO interrupt gates |
 | DSI0, DSI1, IFTU0–2 | 0xE5050000, 0xE5060000, 0xE5020000– | the vertical blank, plane scan-out with banks and blending, IFTU2 jobs |
 | DMAC0–6 | | copy, fill, random numbers, AES, DES, SHA and HMAC, tag chains, completion interrupts, DMAC5's key ring |
 | Pervasive | 0xE3100000 | reset, gate and clock registers, the SoC revision, the Venezia windows and mailboxes |
-| I2C0, I2C1 | 0xE0500000, 0xE0510000 | the transfer engine; the clock generator, the audio codec, both camera sensors and the HDMI bridge answer |
+| I2C0, I2C1 | 0xE0500000, 0xE0510000 | the transfer engine; the clock generator, the audio codec, both camera sensors, the HDMI bridge and the PCH-2000's backlight answer |
 | Cameras | CSI and CIF | the capture engine writing frames at the sensor's programmed rate |
 | Memory card | 0xE0900000 | the controller and its micro-sequencer, linked DMA, authentication |
 | Audio | 0xE0420000– | I2S, SrcMix as a functional mixer, Aclkgen, SPDIF, sample-clocked DMA |

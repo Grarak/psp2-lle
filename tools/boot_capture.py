@@ -108,7 +108,7 @@ def full_secure_machine(parser, firmware, model='devkit'):
                 for name, path in files.items()}
     if any(',' in path for path in resolved.values()):
         parser.error('firmware paths must not contain commas')
-    machine = 'psp2-pch1000' if model == 'pch1000' else 'psp2'
+    machine = 'psp2-' + model if model in ('pch1000', 'pch2000') else 'psp2'
     return machine + ',' + ','.join(f'{name}={path}' for name, path in resolved.items())
 
 
@@ -374,8 +374,9 @@ def main():
                         help='NSKBL image override (default: FIRMWARE/SLB2_dec/nsbl.bin)')
     parser.add_argument('--machine',
                         help='QEMU machine override (default: full secure machine from FIRMWARE)')
-    parser.add_argument('--model', choices=['devkit', 'pch1000'], default='devkit',
-                        help='hardware profile, including RAM/identity; use retail firmware for pch1000')
+    parser.add_argument('--model', choices=['devkit', 'pch1000', 'pch2000'], default='devkit',
+                        help='hardware profile, including RAM/identity; use retail firmware for '
+                             'pch1000 (OLED) and pch2000 (LCD)')
     parser.add_argument('--qemu', type=Path,
                         help='qemu-system-arm executable (default: QEMU or local build)')
     parser.add_argument('--msif', type=Path,
@@ -558,7 +559,8 @@ def main():
         parser.error('give --firmware or set FW_ROOT to your decrypted firmware tree')
     firmware = firmware.expanduser().resolve()
     machine_base = explicit_machine or full_secure_machine(parser, firmware, args.model)
-    is_pch1000 = machine_base.split(',')[0] == 'psp2-pch1000'
+    # The retail models share their QAF set-up and identity.
+    is_retail = machine_base.split(',')[0] in ('psp2-pch1000', 'psp2-pch2000')
     qemu_path = require_file(parser,
         args.qemu or os.environ.get('QEMU', root / 'qemu/build/qemu-system-arm'),
         'QEMU executable', 'use --qemu or build qemu-system-arm')
@@ -686,7 +688,7 @@ def main():
                     qaf = args.qaf
                 else:
                     qaf_name = 'qaf-msif' if msif else 'qaf'
-                    if is_pch1000:
+                    if is_retail:
                         qaf_name += '-pch1000'
                     if args.launch:
                         qaf_name += '-launch'
@@ -696,9 +698,9 @@ def main():
                     command = [sys.executable, str(root / 'tools' / 'mkqaf.py'),
                                '--firmware', str(firmware), '--out', str(qaf),
                                '--flags', flags]
-                    if is_pch1000:
+                    if is_retail:
                         command += ['--device-type', '0x0103']
-                    if not msif and not is_pch1000:
+                    if not msif and not is_retail:
                         command.append('--internal-storage')
                     subprocess.run(command, check=True)
                 nvs = str(qaf / 'nvs.bin')

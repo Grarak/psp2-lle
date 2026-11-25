@@ -403,7 +403,21 @@ SceOled's command scripts use 0x0D as a delay in frames and 0xFF as the end: on 
 delay 13, 29, delay 1; off is 28, delay 1, 10, delay 6.
 
 The PCH-2000's LCD uses the LCD mode and blanking word above; its commands also go over SPI2 and
-its backlight over I2C (bus 1, address 0xC8).
+its backlight over I2C (bus 1, address 0xC8). SceLcd (`lcd.skprx`) loads for hardware information
+type 0x80 and starts as SceOled does, with the same SPI2 set-up, but also drives GPIO1 port 7
+with GPIO0 port 0 as the panel's supply, and initialises on its work queue item `SceLcdInit`.
+
+**Identification** reads the DDB as SceOled does: read_DDB_start (0xA1) as a 9-bit frame, then six
+8-bit zero dummies and 9-bit zero frames up to a 16-bit boundary. The answer differs: SceLcd drops
+the first nine bits it receives and takes five plain bytes after them, most significant bit first
+(it bit-reverses each byte of the LSB-first stream), with no D/CX bits. The acceptance test is the
+OLED's (fifth byte 0xFF, supplier 0); a failure leaves state 2 and the SPI in reset, and display-on
+never runs.
+
+**Display on** runs a command script in 16 ms steps: delay 4, sleep out (11), the panel's
+tables, display on (29), as SceOled's. **The backlight** is two registers: 0x0E switches it on (1)
+or off (0), 0x05 is the level, raised in steps of 0x40 with 16 ms between them (work queue item
+`SceLcdBlSetBrightness`).
 
 ## HDMI
 

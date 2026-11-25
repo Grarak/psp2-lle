@@ -40,6 +40,18 @@ class RetailProfile(BootDevices):
         self.assertEqual(self.read(0xe3100000), 0x80000042)
 
 
+class LcdProfile(BootDevices):
+    machine = 'psp2-pch2000'
+
+    def test_lcd_identity(self):
+        # Hardware info USS-1001 and hardware info 2 in the KBL parameters, retail RAM.
+        self.assertEqual(self.read(0x402001d4), 0x00805038)
+        self.assertEqual(self.read(0x402001e8), 7)
+        self.assertEqual(self.read(0x40200164), 0x1fe00000)
+        self.assertEqual(self.qmp('qom-get', {'path': '/machine', 'property': 'kit'})['return'],
+                         'cex')
+
+
 class RetailKeyring(BootDevices):
     profile = 'psp2-pch1000'
     identity = 0x301
@@ -70,6 +82,7 @@ def load_tests(loader, tests, pattern):
                  'test_devkit_physical_memory_boundaries_and_aliases',
                  'test_lpddr_sub_boot_resume_and_memory_isolation'):
         suite.addTest(BootDevices(name))
+    suite.addTest(LcdProfile('test_lcd_identity'))
     suite.addTest(RetailKeyring('test_keyring_identity_and_dram_limit'))
     suite.addTest(DevkitKeyring('test_keyring_identity_and_dram_limit'))
     return suite

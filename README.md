@@ -5,8 +5,8 @@ unmodified, secure world included, to the home screen. It runs the firmware's ow
 the F00D secure kernel on an emulated MeP core, the kernel, the shell and the GPU microkernel, and
 renders the SGX's work itself.
 
-Two consoles are modelled: the DevKit (`psp2`, 1 GiB, with its CP board) and the retail PCH-1000
-(`psp2-pch1000`, 512 MiB).
+Three consoles are modelled: the DevKit (`psp2`, 1 GiB, with its CP board), the retail PCH-1000
+(`psp2-pch1000`, 512 MiB, OLED) and the retail PCH-2000 (`psp2-pch2000`, 512 MiB, LCD).
 
 `docs/` describes the hardware and firmware as far as they are known; `docs/emulator.md` lists
 what the machine models and how.
@@ -54,7 +54,7 @@ image (font and dictionary data), for example a DevKit tree's `PUP_dec/sa0.bin`.
 
     .venv/bin/python tools/boot_capture.py --firmware "$FW_ROOT" --emmc build/emmc.img
 
-Add `--model pch1000` for a retail tree. The window shows the PlayStation logo, the health warning
+Add `--model pch1000` (or `pch2000`) for a retail tree. The window shows the PlayStation logo, the health warning
 and then the home screen; sound plays on the host's default output. The run ends with Ctrl+C or
 after `--seconds N`.
 
