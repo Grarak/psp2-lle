@@ -165,6 +165,7 @@ size register gives for that side. `SceAudio`'s tags use:
 
 Memory into I2S7's FIFO on request 0x14 runs at the sample rate with a destination burst of 0x80
 (192,000 bytes in 998.8 ms at 48 kHz, from Linux on the DevKit). With a burst of 0, 0x10 or 0x100
-the transfer moves 32 to 64 bytes and stops.
+the transfer moves 32 to 64 bytes and stops. Memory into the SPDIF port on request 0x1B with a
+destination burst of 0x100 runs at 48 kHz too (channel 7, from Linux on the DevKit).
 
 The audio paths and their channel assignments are in [Audio](audio.md#the-sample-data-path).

@@ -457,3 +457,13 @@ does not send Syscon 0x886 again.
 
 The PS TV additionally runs CEC, through Pervasive BaseClk +0x1D0; SceHdmi never touches that on a
 DevKit.
+
+**Audio.** The bridge takes S/PDIF from the SoC's SPDIF unit ([Audio](audio.md#spdif)). SceHdmi's
+audio set-up writes N to main 0x01–0x03 and, under masks, 0x0A (mask 0x1F: 0x10 for S/PDIF, I2S
+otherwise), 0x0B (mask 0xC0: 0xC0), 0x0C (mask 0xC7: 0x80 for S/PDIF) and 0x0D (mask 0x1F: 0x18);
+the audio infoframe (type 0x84, two channels, everything else "refer to stream header") goes to
+packet memory. From Linux on the DevKit, with N 6144 and those values on top of the 720p set-up,
+48 kHz S/PDIF reached an HDMI sink at the right pitch; the bridge read back 0x0A = 0x50,
+0x0B = 0xCE, 0x0C = 0xB8, 0x44 = 0x79 and a measured CTS of 0x121C0 (74,176, 48 kHz at
+74.176 MHz) in 0x04–0x06. Linux reaches the bridge through I2C bus 1 (`/dev/i2c-1`, address 0x3D
+for the main map).

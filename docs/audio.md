@@ -248,6 +248,12 @@ switch 0xE5 clear), +0x3238..+0x3248 = 0, +0x3200 = 0x400000, +0x0000 = 0,
 +0x3200 = 0x80400000, +0x001C = 1. Each word of the two zeroed ranges is written twice. The data
 port at 0xE04D8000 is only ever a DMA destination.
 
+From Linux on the DevKit, the same script after the gate and reset, then memory into the data port
+on DMAC4 channel 7 with destination request 0x1B, a destination burst of 0x100 and a 16-byte
+destination modulo, plays the 16-bit stereo frames I2S7 takes, at 48 kHz, both channels in order
+(SceAudio's own SPDIF tags have the same burst and modulo). +0x3200 then reads 0x88410000 and
++0x3234 reads 0 while the transfer runs.
+
 `SceAudio`'s module start brings up I2S, then SPDIF, then SrcMix, and fails if any of them fails.
 
 ## The sample data path
