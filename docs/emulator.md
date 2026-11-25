@@ -73,7 +73,7 @@ bypass rules; `sgx-slc=off` makes GPU stores visible at once.
 | the memory card's authentication root | signed with Sony's private key; the machine substitutes its own public root in SceMsif's table (`msif-ecdsa-root`, `tools/mkmsif.py`) |
 | licence signatures (optional) | signed with Sony's private key; `npdrm-rsa-root` replaces SceNpDrm's moduli with the machine's own (`tools/mkrif.py`) |
 | Syscon (Ernie) | its firmware's key blocks are not in the update; the machine answers the commands itself |
-| the WLAN/Bluetooth chip | its operating system is in an undumped mask ROM; the machine answers the host commands |
+| the WLAN/Bluetooth chip | its operating system is in an undumped mask ROM; the machine answers the host commands. Its Bluetooth function has no radio unless `robin-bt` names a chardev, in which case standard HCI goes over it as H4 |
 | the ADV7533 HDMI bridge, the OLED panel, the camera sensors, the clock generator, the audio codec | separate chips without firmware; register-level models |
 | the VIP's bitstream engine | its behaviour is not known; a start completes at once, so no video picture is decoded |
 | DMAC5's key ring contents | loaded by the secure world from keys derived in hardware |
@@ -95,7 +95,8 @@ tool starts with `--host0`.
 | `cmep`, `cmep-auth` | the secure kernel image to start on the Cmep, and `kprx_auth_sm` left resident |
 | `syscon-nvs` | a Syscon NVS image (0x400 or 0xB60 bytes); writes stay with the running machine |
 | `qaf-root`, `secure-nvs-keys`, `npdrm-rsa-root`, `msif-ecdsa-root`, `msif-media-key`, `msif-auth-key`, `msif-card-certificate` | the machine-owned roots and keys above |
-| `syscon-input`, `syscon-touch` | scheduled buttons and front-panel contacts, in guest seconds |
+| `syscon-input`, `syscon-touch` | scheduled buttons and front-panel contacts, in guest seconds; the headphone jack is SceCtrl's button bit 0x80000 (`boot_capture.py --press headphone@SECONDS:HOLD`) |
+| `robin-bt` | the id of a chardev the WLAN/Bluetooth chip's Bluetooth function talks H4 over (`boot_capture.py --bt-hci SOCKET`) |
 | `syscon-rtc-lost` | power on with the battery-backed date lost, so the firmware runs its first-boot setup |
 | `hdmi` | a TV on the HDMI port |
 | `frame-stream`, `frame-stream-fps` | record the display and every SGX render to a file, on the guest clock |

@@ -232,6 +232,8 @@ PRESS_BUTTONS = {
     'l': 0x400, 'r': 0x800, 'triangle': 0x1000, 'circle': 0x2000, 'cross': 0x4000,
     'square': 0x8000, 'ps': 0x10000, 'volup': 0x100000, 'voldown': 0x200000,
     'power': 0x40000000,
+    # a plug in the headphone jack, held for HOLD
+    'headphone': 0x80000,
 }
 
 
@@ -378,6 +380,9 @@ def main():
                         help='qemu-system-arm executable (default: QEMU or local build)')
     parser.add_argument('--msif', type=Path,
                         help='optional memory-card image (default: MSIF)')
+    parser.add_argument('--bt-hci', metavar='PATH',
+                        help='give the WLAN/BT module\'s Bluetooth function a radio: H4 over this '
+                             'Unix socket')
     parser.add_argument('--uart1-socket', metavar='PATH',
                         help='with --cp-emmc, also serve the Vita\'s UART1 on this Unix socket '
                              'for input; uart1.log still gets the output')
@@ -749,6 +754,10 @@ def main():
                 machine += ',syscon-touch=' + contact_schedule
             if args.first_boot:
                 machine += ',syscon-rtc-lost=on'
+            bt_args = []
+            if args.bt_hci:
+                machine += ',robin-bt=bthci'
+                bt_args = ['-chardev', f'socket,id=bthci,path={args.bt_hci},reconnect-ms=500']
             cp_args = []
             if cp_emmc:
                 # The CP board's UARTs take the serial ports after the Vita's seven.
@@ -862,7 +871,7 @@ def main():
                 # The CP board's CPU needs a TCG thread beside the Vita's four.
                 '-M', machine, '-smp', '4,maxcpus=5' if cp_emmc else '4',
                 '-bios', bios_path,
-                '-serial', f'file:/dev/fd/{logs.writers["uart"]}', *cp_args,
+                '-serial', f'file:/dev/fd/{logs.writers["uart"]}', *cp_args, *bt_args,
                 '-display', 'sdl' if args.renderer_mode == 'window' else 'none',
                 *audio_args,
                 '-drive', drive, *msif_drive,
