@@ -96,6 +96,7 @@ tool starts with `--host0`.
 | `syscon-nvs` | a Syscon NVS image (0x400 or 0xB60 bytes); writes stay with the running machine |
 | `qaf-root`, `secure-nvs-keys`, `npdrm-rsa-root`, `msif-ecdsa-root`, `msif-media-key`, `msif-auth-key`, `msif-card-certificate` | the machine-owned roots and keys above |
 | `syscon-input`, `syscon-touch` | scheduled buttons and front-panel contacts, in guest seconds; the headphone jack is SceCtrl's button bit 0x80000 (`boot_capture.py --press headphone@SECONDS:HOLD`) |
+| `headset-mic` | the jack's plug is a headset: the codec's microphone detection (R0x30 MICDET_STS with the bias up) finds a microphone (`-machine headset-mic=on` after `boot_capture.py`'s `--`) |
 | `robin-bt` | the id of a chardev the WLAN/Bluetooth chip's Bluetooth function talks H4 over (`boot_capture.py --bt-hci SOCKET`) |
 | `syscon-rtc-lost` | power on with the battery-backed date lost, so the firmware runs its first-boot setup |
 | `hdmi` | a TV on the HDMI port |
