@@ -28,6 +28,7 @@ on I2C bus p. The CSI interrupt handler acknowledges nothing and returns at once
 |---|---|
 | ScePervasiveGate +0x70 + 4p, bit 0 | port p's clock; SceLowio enables it before programming and starting the CIF and disables it when the receiver shuts down |
 | ScePervasiveReset +0x70 + 4p, bit 0 | port p's reset |
+| ScePervasiveMisc +0x144 | 1 holds both receivers and capture engines off; it reads 1 after a cold reset, SceLowio's CSI resume writes 0 (`ScePervasiveForDriver_5B4EF352`) and no decompiled 3.65 module calls the setter, `_0C1A7FFA`. While it is 1 the sensor streams, the CSI's status words stay zero and no CIF frame finishes (DevKit) |
 | ScePervasiveBaseClk +0x44 | the camera bus clock, up to 166 MHz |
 | the clock generator's camera clock | `SceClockgenForDriver_06663ECA` on, `_82F39378` off (22.5792 MHz); on the generator revision 0x2F those functions leave the generator's registers alone |
 | GPIO0 port 9 | by its use a reset shared by both sensors; ports 10 and 11 the sensors' power-down lines |

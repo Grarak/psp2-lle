@@ -135,6 +135,11 @@ background and alpha, the source bank and the destination (+0x2A0–+0x2B8, +0x2
 IFTU2's interrupt. The handler reads and clears +0x40 and sets the event flag. Field modes: +0x00
 = 1 progressive, 5 field mode 2, 0xD field mode 3, with +0x90 = 1 only for field mode 1.
 
+SceLowio's IFTU start enables the IFTU gate (+0x88), releases the IFTU reset and only then writes
+IFTU2. After a cold reset the reset bit reads 1, and IFTU0 scans out regardless. An IFTU2 access
+made while it is held left every later IFTU2 access aborting, even after the release (DevKit,
+2026-11-25); released first, IFTU2 converts each camera frame.
+
 ## DSI
 
 SceDsi (`SceDsiForDriver`, library NID 0xEC897883):
