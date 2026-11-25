@@ -162,7 +162,7 @@ moves 1 to 24 bytes, and offset + size must not exceed 0x100.
 
 | Offset | Content |
 |---|---|
-| +0x0C | resume context address. ScePower writes it with `ksceSysconSendCommand(0x0C, address, 4)`, which SceSyscon sends as raw command 0x0091 to offset 0x0C; a later raw 0x089E soft reset resumes through it. The developer wiki says the word is set at cold boot on retail (by Second Loader) and not on a DevKit; KBL parameter +0xD0 is read from it |
+| +0x0C | resume context address. ScePower writes it with `ksceSysconSendCommand(0x0C, address, 4)`, which SceSyscon sends as raw command 0x0091 to offset 0x0C; a later suspend or soft reset (raw 0x00C0, mode 1 or 0x11) resumes through it. The developer wiki says the word is set at cold boot on retail (by Second Loader) and not on a DevKit; KBL parameter +0xD0 is read from it |
 | +0x10 | SceRtc's time base |
 | +0x18 | secure tick; set on retail, not on a DevKit (developer wiki) |
 | +0x22 | tool and debug secure tick; set on a DevKit, not on retail (developer wiki) |

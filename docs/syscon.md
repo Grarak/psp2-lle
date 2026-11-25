@@ -143,7 +143,7 @@ boot here.
 | 0x0981, 0x0982, 0x0983 | battery: temperature (0.01 °C), design capacity (mAh), current (mA, signed 16 bits) | | 0x08A0–0x08A2 up to 0x70503; 0x0984 is the time to empty and 0x0985 the state of health (two bytes). The DevKit: 29.9 °C, 0, 0 |
 | 0x098A | battery: full capacity (mAh) | | what ScePower takes the remaining capacity's share of. The DevKit: 2212 |
 | 0x088E | voltage control | none | the boot sends 0x2201 and then 0x2902 |
-| 0x089E | announce the resume context | | below |
+| 0x089E | the charge LED (wiki sceSysconSetChargeLedCtrlForDriver) | | ScePower sends 0 at start and 1 at a suspend on the boards before the PCH-2000; the PCH-2000's ScePower calls ksceSysconCtrlDolceLED instead. Not part of the resume |
 | 0x1080, 0x1081 | NVS run mode | none | |
 | 0x1082, 0x1083 | NVS read, write | | the non-secure NVS, 0x400–0x75F ([SceSblSsMgr](security/ssmgr.md#syscon-nvs)) |
 | 0x1100 | Ernie downloader version | 4 bytes, big-endian | 0x00130101 |
@@ -186,8 +186,8 @@ ScePower decides; the secure world performs the edge.
 **Suspend** (`kscePowerRequestStandby`, ScePower power mode 1). The ScePower main thread waits for
 the power locks to drain and runs the suspend worker, which builds a 0x68-byte resume context,
 writes its address to scratchpad +0x0C (`ksceSysconSendCommand(0x0C, &address, 4)`, raw command
-0x0091), sends raw 0x089E with data 1 — an announcement, sent while the context is still mostly
-empty — runs the suspend system events, sends SGI 10 to the other cores, saves CP15 into the
+0x0091), sends raw 0x089E with data 1 (the charge LED; boards before the PCH-2000 only) — runs the
+suspend system events, sends SGI 10 to the other cores, saves CP15 into the
 context and calls `ksceSysconSetPowerMode(1)`: SMC 0x11A into the secure kernel loader. That copies
 a routine to the scratchpad at 0x1F000000 and runs it on the calling core with interrupts off:
 
