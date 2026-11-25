@@ -188,8 +188,15 @@ the power locks to drain and runs the suspend worker, which builds a 0x68-byte r
 writes its address to scratchpad +0x0C (`ksceSysconSendCommand(0x0C, &address, 4)`, raw command
 0x0091), sends raw 0x089E with data 1 (the charge LED; boards before the PCH-2000 only) — runs the
 suspend system events, sends SGI 10 to the other cores, saves CP15 into the
-context and calls `ksceSysconSetPowerMode(1)`: SMC 0x11A into the secure kernel loader. That copies
-a routine to the scratchpad at 0x1F000000 and runs it on the calling core with interrupts off:
+context and calls `ksceSysconSetPowerMode(1)`: SMC 0x11A into the secure kernel loader.
+
+The SMCs on the way, retail 3.60 in the emulator (an SMC trace, 2026-11-25), in order: 0x13C
+with r0 4 (the secure kernel's command 0x401, the Cmep's module suspend); 0x110 (1, 0) and
+0x110 (0, 0), buses 1 and 0 (the GPU) stopped, among Syscon commands 0x0888, 0x0011, 0x0887,
+0x088F, 0x088A, 0x0889, 0x089C, 0x089B (the card's power), 0x0891 and 0x089E; then each of the
+other three cores' 0x10F (0, 0xDEADBEEF, 0x40000000, 0xDEADBEEF), and last 0x11A (1, 0x8002)
+from the suspend worker's core, there core 3. The 0x11A copies a routine to the scratchpad at
+0x1F000000 and runs it on the calling core with interrupts off:
 
 1. MMU and caches off.
 2. If ScePervasiveReset +0x28 is 0: SceEmcTop +0x24 = 0x10, wait for bit 5 (CDRAM self refresh).
@@ -221,17 +228,16 @@ CONTEXTIDR and DACR in r0–r2 instead of restoring TTBR1 and DACR directly.
 
 **From a payload the Vita OS started** (bare metal, the Vita OS gone; DevKit, firmware 3.65):
 
-- No SMC 0x11A has taken effect: not the cold reset (a bare-metal payload, 2026-09-22; Linux,
-  tbk125), the power-off or the soft reset (0x11, from the boot loader after Linux and at its
-  first start, before it sets anything up). The SMC does not return, the power stays on and the
-  CP board logs no power event; the context was in scratchpad +0x0C, 0x089E sent and SPI0 left
-  clean as ScePower leaves them, 0x0011 read, the displays stopped or the call made 100 ms
-  after the last Syscon reply. The handler sets a flag in the secure per-core data (0xEC060048)
-  that stops the other cores, so a core left to watch SPI0 and GPIO0 stops too. The HDMI
-  picture, read out of CDRAM, turns black at the call with the HDMI link up: the routine most likely gets
-  through CDRAM's self refresh, and Ernie never sees its packet, so it stops in the LPDDR2
-  steps or the handshake. ScePower's other cores call SMC 0x10F before core 0's 0x11A; no
-  payload has.
+- SMC 0x11A takes effect after ScePower's SMCs above: 0x13C with r0 4, 0x110 for buses 1 and
+  0, and cores 1-3 each through 0x10F (it returns; they then wait) before the calling core's
+  0x11A (DevKit, 2026-11-25). The soft reset (0x11) restarted the SoC twice out of two. Standby
+  (mode 1, wake mask 0x8002) cut the power; 30 s later a power-on from the CP board resumed
+  through the secure kernel loader with the payload's image intact, so the DRAM had been in
+  self refresh. Which of the three calls the routine needs was not narrowed down.
+- Without them it never took effect (the cold reset, the power-off and the soft reset; Linux,
+  the boot loader after Linux and at its first start): the SMC does not return, the power stays
+  on, the CP board logs no power event and the HDMI picture, read out of CDRAM, turns black. The
+  handler sets a flag in the secure per-core data (0xEC060048) that stops the other cores.
 - The non-secure side sends the same 0x00C0 packet itself, through the ordinary handshake or
   the secure routine's own (every GPIO0 gate masked, the raw statuses polled). Ernie answers
   status 0x28, result 0, and cuts the power within milliseconds; mode 0x11 brings it back,
