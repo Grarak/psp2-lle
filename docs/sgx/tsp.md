@@ -73,6 +73,15 @@ register 0xFF ([usse-instructions.md](usse-instructions.md)).
 - **No flat varyings in practice.** The issue's flat-shading modes are never used by Sony's
   compiler, which has no flat varyings at all ([usse-instructions.md](usse-instructions.md)); a
   flat value must be the same at all three vertices [sdk: psp2cgc].
+- **A texture coordinate set ignores the flat-shading field**: with FLATSHADE vertex 2 in its
+  issue word it came back interpolated (a list triangle's three different words gave their
+  barycentric mix at the centre). Colours follow the MTE's shade model, texture coordinates are
+  always Gouraud [b: the DDK's GLES1]; marking the set a colour (MTE control COORDISCOL) with
+  the shade model at vertex 2 changed the value but did not give vertex 2's either
+  [dk: android-flat].
+- **An iterated word keeps 17 significant bits**: a float whose three vertices differed only in
+  the last bits came back with its low 8 mantissa bits cleared, and an integer's bits read as a
+  NaN came back as the canonical NaN 0x7FFFFF00 [dk: android-flat].
 
 ## Texture reads
 
