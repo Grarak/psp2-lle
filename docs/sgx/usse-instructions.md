@@ -287,6 +287,12 @@ unsigned bytes [dk: usse, usse-sop, sop2-product].
   [dk: mk-probe].
 - **A store fence** (`idf drc0, st`, then `wdf drc0`) waits until the memory system has accepted
   the stores before it: accepted by the SLC, not in memory ([sync.md](sync.md)).
+- **A pixel program can write its own target**: `sta32` of each pixel's words at base + y ×
+  stride + x × bytes (the pixel from the position iterator, its centre truncated), after the
+  discard phase and fenced before the end, stored every pixel right, one and two words a
+  pixel, beside the PBE's target and alone; discarded pixels stored nothing. The PowerVR driver
+  writes extra render targets this way on this core [dk: android-mrt; b: usegen.c
+  USEGenPixDirectFragment].
 
 ## Texture reads in a program (SMP)
 

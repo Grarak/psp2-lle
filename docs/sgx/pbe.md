@@ -42,6 +42,9 @@ What the task sees [dk: eot-task]:
 - **The tile's last emit must advance the PBE's tile queue.** Every emit but the last carries
   NOADVANCE (word 5 bit 31); a last emit with it leaves the PBE waiting for another, and the
   render never ends.
+- **An emit clipped to nothing still advances it**: XMIN and YMIN 4095 over XMAX and YMAX 0
+  stored nothing, and the render ended, while the pixel program wrote the target itself
+  [dk: android-mrt].
 - An end of tile that stored with `sta32` and a store fence hung once (not bisected) [open].
 
 Sony's end-of-tile programs are `phas`, six `limm` of the PBE words, `emitpix.freep`, then

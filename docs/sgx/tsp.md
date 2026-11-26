@@ -116,6 +116,10 @@ none, F16 or F32) [dk: hwtex]:
   1, 2, 3; S8 −128..127; U5U6U5 green widened to 8 bits first), and constant-one alpha as 255. That
   is the texel half of an integer fetch; the coordinate stays a float (a point sample at
   (i + 0.5) / size).
+- **An F32 read with NORM off gives those integers exactly as floats** for the 8- and 16-bit
+  formats (U8, S8, U8U8, U8U8U8U8, S8S8S8S8, U16, U16U16, S16S16, U16 × 4), and **a raw read of
+  U32, S32 and U32U32 gives their words**: integer textures of every ES 3.0 width
+  [dk: android-texfmt].
 
 ### 64-bit reads
 
