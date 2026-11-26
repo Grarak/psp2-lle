@@ -143,7 +143,9 @@ is seen to end:
 - idle: 0x01008801; tiling: 0x011089CF. A core still tiling keeps its TA (bit 20), TE (bit 3)
   and VDM (bit 6) clocks on [dk: linux-sgx];
 - a core still shading keeps ISP2, TSP, PDS or PBE (mask 0x186) on [dk: linux-sgx];
-- a TA stalled on parameter memory keeps TA, TE and MTE on (0x00188838) [dk: renders-h];
+- a TA stalled on parameter memory keeps TA, TE and MTE on (0x00188838) [dk: renders-h]; so
+  does a core waiting for an incomplete line's second vertex (0x00188878), with pages to spare
+  [dk: baremetal-lines]: the DPM's page status and the requestors' PIM statuses tell them apart;
 - core 0's PDS and USE0/USE1 read busy (0x8880) while a program on core 0 polls
   [dk: mk-jobs]: a microkernel cannot wait for core 0's clocks to stop by polling
   them.
