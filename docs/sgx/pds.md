@@ -24,6 +24,9 @@ microkernel's [fw: libgxm_es4, SceGpuEs4Init; sdk: libgxm Overview].
 - **The data words of the two data segments interleave in pairs**: words 4k and 4k+1 are
   DS0[2k] and DS0[2k+1], words 4k+2 and 4k+3 are DS1[2k] and DS1[2k+1] [hdr; fw: SceGpuEs4Init,
   whose patch offsets fit exactly].
+- **Each data segment's first 48 words are data, the rest (48 to 63) temporaries** [hdr:
+  EURASIA_PDS_DATASTORE_TEMPSTART]. A `mul` product written to a data word read back as the
+  word's old value; written to temporary 48 it read back right [dk: android-instancing].
 - **A pointer to a PDS program** in a state word is (data units << 27) | (address >> 4); the bit
   31 of the address goes in the DMS word ([ta.md](ta.md)) [fw: libgxm; dk: first-render].
 
@@ -32,7 +35,10 @@ microkernel's [fw: libgxm_es4, SceGpuEs4Init; sdk: libgxm Overview].
 The forms Sony's programs use [fw: SceGpuEs4Init, libgxm]:
 - `movs` to an output port, from data words or the input registers;
 - `movsa`, a DMA with an address computed in a temporary;
-- `mul` of IR0, IR1 or the timer with a data word (a vertex's index times its stride);
+- `mul` of IR0, IR1 or the timer with a data word (a vertex's index times its stride): 16 x 16
+  bits into a 32-bit word. Source 1 is a DS0 halfword (2w the low half of word w, 2w + 1 its
+  high half) or, with src1sel, IR0L, IR0H, IR1L, IR1H (0 to 3); source 2 a DS1 halfword
+  [hdr; dk: android-instancing];
 - `tstz`, `bra` (conditional on p0), `and`, `xor`;
 - `halt` (0xAF000000) ends the program.
 
@@ -118,6 +124,14 @@ program emits a task with a sideband is in [usse-instructions.md](usse-instructi
 The vertex data master runs a draw's vertex PDS program once per batch, with IR0 the vertex's
 index (and IR1 the completed wraps of an instanced draw, [ta.md](ta.md)) [fw: libgxm]. The
 program computes `base + index × stride` with `mul` and DMAs the attributes with `movsa`.
+
+- **An attribute per instance** takes IR1's low half for the index. **Per n instances** (no
+  divide in the PDS): the high half of IR1L × ceil(65536 / n), a `mul` into a temporary and a
+  second `mul` of its high halfword by the stride; exact while i × (magic × n − 65536) < 65536
+  for every instance i [dk: android-instancing].
+- **IR0 and IR1 into the program's registers**: `movs` to DOUTA with source 1 the input register
+  and source 2 the data pair holding DOUTA's control word; the vertex program reads each as two
+  U16 halves (gl_VertexID, gl_InstanceID) [dk: android-instancing].
 
 - **The DMA reads from any byte address at any stride.** Bases 1, 2 and 3 bytes past a word and
   strides of 17 and 19 bytes load exactly the floats stored there [dk: fetch-align].
