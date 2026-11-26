@@ -27,6 +27,7 @@ lists the causes found, then how a stop was read.
 | gamma 1 or 3 on 64-bit or 9-11-bit-field textures; a reserved texture format; a P4 read after a YUV 4:2:2 read in one render | a page fault | the formats' rules ([textures.md](textures.md)) | [dk: hwtex] |
 | the clipper lockup | a TE core in the clipper for good | no user clip planes, a wide guard band, SPLIT_MODE ([ta.md](ta.md)) | [dk: clipper, crashes] |
 | a TA out of parameter pages while other scenes wait for their 3D | the GPU stops for good | one buffer, a large one, and a page budget ([dpm.md](dpm.md)) | [dk: pds-pb] |
+| a line list of an odd count (its last line one vertex short) | a requestor stays ACTIVE; the next scene reset's PIM clear never completes | whole primitives only | [dk: android-pim] |
 | a TA kicked while another is stalled on parameter memory | a core's TA clocks on until a power cycle | one TA at a time while one is stalled | [dk: renders-h] |
 | a partial render that also deallocates | no free-list load ever completes again | not combining them | [dk: dpm-oom] |
 | a TA's free-list load over another buffer's 3D | the GPU stops | one parameter buffer | [dk: ta-overlap] |
