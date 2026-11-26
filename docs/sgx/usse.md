@@ -111,6 +111,14 @@ that computes its level of detail from its 2x2 neighbours, which need all four i
 reads point sampled from a one-level texture (19 a pixel in a lit scene of small triangles) it
 cut the scene's 3D time 4.2%, eight games' pictures unchanged [dk: lit-scene-costs].
 
+**The bit is per instruction, and a value one instruction computes skipped is stale for the next
+that does not skip.** IMAE's (`mad.i32`) is bit 55, which Vita3K's table leaves as a don't-care
+(the DDK's EURASIA_USE1_SKIPINV, as in the other integer forms). With it set on the `mad.i32` that
+added a load's offset to its base and clear on the load (an invalid instance kept for a loop's
+branch), the invalid instances loaded through a register holding only the packed index: two of
+the four cores faulted at page 0 (data cache requestor, bit 10) and the job never ended; the same
+bit on both, every case was right [dk: Linux psp2sgx unitest uni1-uni8, 2026-11-26].
+
 ### Task sizing and partitions
 
 - The DMS words decide how many tasks fit ([pds.md](pds.md)).

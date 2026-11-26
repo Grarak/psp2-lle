@@ -273,6 +273,14 @@ unsigned bytes [dk: usse, usse-sop, sop2-product].
   post; pre and post write the base back), destination bank 7 (PA or temporary), range enable 6,
   data type 5:4, increment sign 3, DRC select 0; `lo` destination 27:21, base in source 0, offset
   in source 1 [hdr].
+- **psp2cgc's uniform loads.** A secondary program loads the default uniform buffer into SA
+  with an SA base and an immediate offset up to 0x7C words (`lda32.fetch4 sa12, [sa0, 0x7c]`
+  for element 31), and past that an offset held in SA (`[sa0, sa1]`). A primary program
+  computes the address first (`pack.u16.f32`, `mad.u32 pa1.x, pa2.x, 0x10, sa0.x` for an index
+  times 16 bytes onto the buffer base) and loads at `[reg, 0x0]`, SKIPINV set on the load
+  [sdk: psp2cgc 3.65, big and bones probes]. The Linux driver's primary programs load the same
+  way, from a base at sa0 holding the buffer's address less one word
+  ([usse.md](usse.md#skipinv) for the bit that broke it in loops) [dk: unitest uni8].
 - **A store's repeat count does not repeat it**: `str.x2` did not write the next register
   [dk: mk-probe].
 - **A store fence** (`idf drc0, st`, then `wdf drc0`) waits until the memory system has accepted
