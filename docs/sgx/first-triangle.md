@@ -95,8 +95,8 @@ One 4 MiB GPU window, mapped VA = PA through one directory entry and one page ta
 | Step | Register | Value |
 |---|---|---|
 | 1 | DPM_STATE_CONTEXT_ID 0x0630 | 0 |
-| 2 | MASTER_VDM_PIM 0x435C | 1 |
-| 3 | MASTER_DPM_TASK_DPLIST 0x4368 | 1 |
+| 2 | MASTER_VDM_PIM 0x435C | 1 (CLEAR) |
+| 3 | MASTER_DPM_TASK_DPLIST 0x4368 | 1 (CLEAR) |
 | 4 | TE_RGNHDR_INIT 0x0380 | 1 |
 | 5 | 0x0630 | 8 |
 | 6 | DPM_TASK_STATE 0x0694 | 2 (clear) |
@@ -104,7 +104,7 @@ One 4 MiB GPU window, mapped VA = PA through one directory entry and one page ta
 | 8 | MTE_OTPM_OP 0x024C | 1 |
 | 9 | poll 0x012C for 0x00100240 (OTPM_INV, DPM_CONTROL_CLEAR, DPM_STATE_CLEAR) | clear 0x0134 = 0x00100240 |
 | 10 | poll 0x8118 bit 5 (TE_RGNHDR_INIT_COMPLETE; it latches in every core) | clear 0x0114 = 0x20 |
-| 11 | poll 0x4360 bit 0, 0x436C bit 0 | then 0x4370 = 1 |
+| 11 | poll 0x4360 bit 0 (CLEARED), 0x436C bit 0 (CLEARED) | then 0x4370 = 1 (clears that event) |
 
 **The kick:**
 
