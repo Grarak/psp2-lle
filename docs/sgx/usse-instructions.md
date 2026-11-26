@@ -294,7 +294,14 @@ unsigned bytes [dk: usse, usse-sop, sop2-product].
   vertex-program read become an SMP in the program [sdk: USSE tutorial, psp2cgc].
 - **An SMP is followed by a `wdf`**; consecutive reads share one [fw: Sony's programs].
 - **The texture's four control words come from the SMP's state operand**, usually SA: `tex2D.f16
-  r0, r0.xy, sa32` reads sa32-sa35 [fw: libpaf].
+  r0, r0.xy, sa32` reads sa32-sa35 [fw: libpaf]. Source 1 can also be four temporaries or
+  primary attributes the program wrote: the PowerVR compiler reads a texture array on this core
+  (which has none) by computing the address word, base + layer × stride, in the program [b:
+  usc2 regpack.c, icvt_core.c SetupSmpStateArgument]; a 2D array read that way is right
+  [dk: android-arrays].
+- **A 2x2 block's read takes one instance's control words for all four** (outside per-instance
+  mode): where the layer changed inside a block, the instances of the other layer read the
+  first one's. Per instance, each read takes its own [dk: android-arrays].
 - **The destination number is not doubled**; an F32 result fills four registers, F16 two, and an
   F16 or F32 result starts on a 64-bit boundary [hdr; fw].
 - **The coordinate type** is `hi` 4:3: 0 F32, 1 F16, 2 C10; an F16 coordinate is the two halves
