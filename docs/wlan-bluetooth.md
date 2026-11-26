@@ -14,6 +14,12 @@ the SD8787.
   extends live in the chip's mask ROM, which is not in any dump.
 - **Commands and data go through the function's I/O port.** WLAN commands are mwifiex host
   commands; Bluetooth carries HCI.
+- **A standby turns it off in the Vita OS.** Retail 3.60's suspend sends Syscon 0x088A, the
+  wireless supply ([Syscon](syscon.md#power)); SceWlanBt's power-off clears the wireless wakeup
+  condition (`scePowerSetWakeupCondition(4, 0)`), holds the module in reset (Syscon device reset
+  0x10), sends 0x088A with 0 and stops the module's clock at the clock generator (wiki). Nothing
+  else turns it off: a suspend that sends none of these finds the firmware still running after
+  Ernie's standby (DevKit, 2026-11-26); only SDIF2's own registers need setting again.
 
 ## The firmware download
 

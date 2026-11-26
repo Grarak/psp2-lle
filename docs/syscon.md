@@ -128,7 +128,7 @@ boot here.
 | 0x0004 | (run during boot) | 4 bytes | 0x00000010 |
 | 0x0005 | hardware information | 4 bytes | 0x00406000 on a PCH-1000 (IRS-002), 0x00416000 on the DevKit examined |
 | 0x0006 | hardware information 2 | 0x10 bytes | fails (result 0x3F) when hardware information bit 5 is clear |
-| 0x0010 | wakeup factor | 2 bytes | 0xFF14 after a cold boot, 0xFF80 after a resume |
+| 0x0010 | wakeup factor | 2 bytes | 0xFF14 after a cold boot, 0xFF80 after a resume. Byte 0: bit 7 a resume, bits 0-6 the reason: 1 Ernie's alarm, 14 a power-on from the DevKit's CP board (DevKit, 2026-11-26: 0xFF81, 0xFF8E). Reading it does not clear it. ScePower wakes silently, the screen off, for reasons 1, 2, 15, 29 and 30 (power.skprx 3.65: reason - 1 against the mask 0x30004003) |
 | 0x0080 | | none | |
 | 0x0090, 0x0091 | read, write scratchpad | | [Console types](console-types.md#the-syscon-scratchpad) |
 | 0x00A0, 0x00D0, 0x00D2 | secure handshake, secure NVS | 0x28-byte encrypted packets | sent by the Cmep, [Cmep](security/cmep.md#the-cmep-and-ernie-syscon) |
