@@ -174,6 +174,8 @@ store [hdr].
 - **A mask-0xF U8 to F32 unpack writes two registers**, not four (the F32 pair rule above).
 - **A pack to S16** from i0 and under a predicate both work: 3.0, -2.0, 40000.0, -40000.0 gave 3,
   0xFFFE, 0x7FFF, 0x8000, writing only the destination's low 16 bits.
+- **An unscaled pack to U16 covers 0-65535**: whole F32 values from 511 to 64,960 packed
+  exactly, the halves at and above 32768 included [dk: android-int].
 - **U8 byte selects**: lane x `lo` 1:0, y `lo` 17:16, z `lo` 15:14, w `lo` 20:19; the formats
   are `hi` 11:9 (source) and 8:6 (destination), U8 0, F16 5, F32 6; the mask `hi` 5:2 and END
   `hi` 18 [dk: baremetal].
