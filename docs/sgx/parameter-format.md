@@ -133,11 +133,15 @@ renders-h, te-split]:
   STORE (bits 0-2), their completions in MASTER_DPM_DPLIST_EVENT_STATUS (0x436C), cleared through
   0x4370; the DPM's REQUESTOR0-7_PIM_STATUS (0x4790-0x47AC) STATUS (27:0), ACTIVE (bit 28), TERM
   (bit 29), PIM_END (bit 30). The scene reset's 1 in MASTER_VDM_PIM is the CLEAR.
-- **A line list of an odd count stops the GPU at the next scene reset.** The TA finished as far
-  as TA_FINISHED and every core's clocks said, but a core's requestor stayed ACTIVE (with
-  MASTER_MP_PRIMITIVE 0x503E8: cores 0, 1 and 3 at PIMs 15, 16 and 6, core 2 TERM at 17; with
-  0x103E8, all four ACTIVE at 0, 2, 3 and 4), and the next scene reset's PIM clear never
-  completed. Draws trimmed to whole primitives never stopped it [dk: android-pim].
+- **The requestors read 0 after every finished TA** [dk: baremetal-lines].
+- **A line list of an odd count never finishes on its core.** Alone in a TA (3 indices: the
+  second line one vertex short), the TA never ended: the other cores raised TA_FINISHED with their
+  clocks idle; that core raised none, kept TA, TE and MTE clocked (0x00188878), and its requestors
+  (0 and 4 for core 0) stayed ACTIVE at the run's PIM. A list of 2 finished [dk: baremetal-lines].
+  Among a render's other draws, the job saw TA_FINISHED and the next scene reset's PIM clear never
+  completed, requestors ACTIVE (with MASTER_MP_PRIMITIVE 0x503E8: cores 0, 1 and 3 at PIMs 15,
+  16 and 6; with 0x103E8, all four at 0, 2, 3 and 4). Draws trimmed to whole primitives never
+  stopped [dk: android-pim].
 - IMG's errata list BRN 31079, a VDM PIM wrap worked around in the driver
   (SGX_KICKTA_FLAGS_VDM_PIM_SPLIT, SGXMKIF_TAFLAGS_VDM_PIM_WRAP), for the SGX543 revision 113
   that carries the PSP2 build switches [hdr: sgxerrata.h, sgxapi.h, sgx_mkif_client.h]; the
