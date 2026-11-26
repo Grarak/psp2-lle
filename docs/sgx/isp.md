@@ -331,7 +331,7 @@ Sony's shell depth (0x025440E8) is D16 with EXTERNALZBUFFER and 30 tiles a row.
   (SGX544's): word A bit 14 VISTEST, bits 13:12 the counter index's high bits, bit 18 VISBOOL;
   word B bits 11:0 its low bits. libgxm's sceGxmSetFront/BackVisibilityTestIndex, Op and Enable
   write exactly these [fw: libgxm]. In that layout word B's depth bias is at 25:16 (factor at
-  21, units at 16) and UPASSCTL at 15:12.
+  21, units at 16) and UPASSCTL at 15:12 [hdr; not tried].
 - **Each core counts the samples that pass at its ISP_VISREGBASE (0x04C0 in its bank) + 4 ×
   index**; the counts carry from one render to the next (a query's passing draw in the first
   of two renders, or in the second, both read as visible) [dk: android-occlusion].
