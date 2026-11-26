@@ -56,8 +56,13 @@ textures again at bind time, so control words written directly reach the hardwar
 [dk: hwtex]
 
 - **Mip levels follow each other with no gap**, level 0 first: SWIZZLED level L is w_L × h_L
-  texels (a 32x32 U8888 chain's levels at words 0, 1024, 1280, 1344, 1360, 1364); LINEAR level L
-  is h_L rows of max(w_L, 8) texels.
+  texels (a 32x32 U8888 chain's levels at words 0, 1024, 1280, 1344, 1360, 1364).
+- **A mipmapped LINEAR level takes its power-of-two size**: level L is placed after the levels
+  before it at (pot(h) >> L) rows of max(pot(w) >> L, 8) texels, while its own rows are its width
+  rounded up to 8 texels. A 123x107x7 U8888 array of seven levels read level 2 at 81920 bytes
+  from a layer's start (128 x 128 + 64 x 64 texels); placed at its own sizes the read landed in
+  the next layer's level 0, and past the last layer the GPU stopped with an MMU fault
+  [dk: android-npot-mips]. A single level is unpadded.
 - **A mipmapped cube face is its whole chain to 1x1 whatever the clamp**, in a slot rounded up to
   2 KiB (U8888 faces 2048, 6144 and 22528 bytes apart at 16, 32 and 64 texels); without mipmaps
   the faces touch [dk: hwtex-cube-mips].
