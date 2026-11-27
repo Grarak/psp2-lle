@@ -286,7 +286,10 @@ unsigned bytes [dk: usse, usse-sop, sop2-product].
 - **A store's repeat count does not repeat it**: `str.x2` did not write the next register
   [dk: mk-probe].
 - **A store fence** (`idf drc0, st`, then `wdf drc0`) waits until the memory system has accepted
-  the stores before it: accepted by the SLC, not in memory ([sync.md](sync.md)).
+  the stores before it: accepted by the SLC, not in memory ([sync.md](sync.md)). **A fence with
+  no store before it stops the GPU**: a pixel program of the fence and its colour alone faulted
+  in the data cache every run, the same program with a store first or without the fence ran
+  ([hangs.md](hangs.md)) [dk: android-mrt-fence, mk-probe].
 - **A pixel program can write its own target**: `sta32` of each pixel's words at base + y ×
   stride + x × bytes (the pixel from the position iterator, its centre truncated), after the
   discard phase and fenced before the end, stored every pixel right, one and two words a

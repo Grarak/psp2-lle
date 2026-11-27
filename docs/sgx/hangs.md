@@ -37,6 +37,7 @@ lists the causes found, then how a stop was read.
 | a job ended on core 0's end of render while other cores shade | the next job faults on those cores | every core's clocks idle first | [dk: linux-sgx] |
 | the VDM batch numbers not reset after a TA | the next TA's other cores get no batch | Sony's end of a TA ([ta.md](ta.md)) | [dk: linux-sgx] |
 | the first run after a takeover reaching a store fence with no store before it | the run never ends | a store first | [dk: mk-probe] |
+| a pixel program's store fence with no store before it (`idf drc0, st`, `wdf drc0`, then the colour) | a data cache fault at a page the process has not mapped, the job's list stuck at its PDS cache invalidate before the 3D, every run | the fence only after a store | [dk: android-mrt-fence] |
 | an event task's values in r36 or above | the registers it programs get garbage | r0-r35 | [dk: mk-probe] |
 | code bases written by a USSE program without the supervisor call | the write is lost; the next 3D that needs them hangs in its first tiles | the supervisor call ([microkernel.md](microkernel.md)) | [dk: mk-jobs] |
 | the ISP's mask over part of an upscaled render | the 3D hangs within minutes, a task slot held | not using it there | [dk: upscale-passes] |
