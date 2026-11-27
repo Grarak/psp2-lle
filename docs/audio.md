@@ -243,8 +243,8 @@ hands the samples to `ksceBtSendAudio`. No module in 3.65 uses path 1.
 ## SPDIF
 
 `SceAudio` sets SPDIF up once, after its gate and reset. In order: +0x3200 = 1, +0x2000 = 0,
-+0x3000 = 0, +0x3204..+0x3230 = 0, +0x3234 = 0x1F0040 (0x1E0040 on a tool unit with a QA flag set and DIP
-switch 0xE5 clear), +0x3238..+0x3248 = 0, +0x3200 = 0x400000, +0x0000 = 0,
++0x3000 = 0, +0x3204..+0x3230 = 0, +0x3234 = 0x1F0040 (0x1E0040 on a tool unit, a DevKit, unless its QA flag
+is set and DIP switch 0xE5 is clear), +0x3238..+0x3248 = 0, +0x3200 = 0x400000, +0x0000 = 0,
 +0x3200 = 0x80400000, +0x001C = 1. Each word of the two zeroed ranges is written twice. The data
 port at 0xE04D8000 is only ever a DMA destination.
 
