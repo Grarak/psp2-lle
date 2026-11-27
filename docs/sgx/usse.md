@@ -144,6 +144,12 @@ bit on both, every case was right [dk: Linux psp2sgx unitest uni1-uni8, 2026-11-
   (0-64 temporaries within 0.11 ns a pixel), but stacked blended layers do: eight blended layers
   cost 388 µs with 0 temporaries and 802 µs with 32. Each layer's tasks wait for the layer below
   at each pixel, and fewer tasks in flight hide less of that wait.
+- **More than 64 temporaries in a vertex program: not shown to work.** The USSE's temporary
+  bank is 128 registers (`EURASIA_USE_TEMPORARY_BANK_SIZE`) and the DOUTU temp count field
+  reaches past it, but the one vertex program run with more than 64 (a transform feedback
+  program of 19 live quads, psp2sgx with its class raised to 128) left the process with a
+  SIGSEGV at an unmapped pc, memory corruption from its writes the likely cause, not proven
+  [dk: fix6s]. psp2sgx keeps vertex programs within 64.
 - **Primary attributes count like temporaries** in a task's size ([pds.md](pds.md)): a game's heavy
   lit programs had 18 PAs and so 4 tasks a pipe whatever their temporaries
   [dk: lit-registers].
