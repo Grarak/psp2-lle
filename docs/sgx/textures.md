@@ -85,6 +85,25 @@ textures again at bind time, so control words written directly reach the hardwar
   the last column or row, and REPEAT and MIRROR wrap over P, not the size.
 - **LINEAR wraps at the size itself**: 5x3, 6x4, 4x3 and 7x8 textures drawn point-sampled over
   coordinates −1 to 2 with REPEAT and with MIRROR came back texel for texel [dk: android-npotwrap].
+- **The bilinear footprint does not wrap there**: a linearly filtered LINEAR texture of a size
+  that is no power of two blends the wrong texels along each seam of REPEAT and MIRROR (dEQP
+  texture.wrap.*_linear_npot: a line of wrong pixels along every seam, nothing else); four point
+  reads at wrapped indices, mixed in the program, are exact [dk: texl1, es3ui].
+- **A linear filter at a texel's centre is not exactly that texel**: reading the centres of a
+  6x5 RGBA8 texture of random texels through a LINEAR sampler came back up to 7 of 255 off (a
+  few percent of a neighbour); the same reads with the filter fields cleared were exact
+  [dk: texl1, es3ui].
+- **Half floats filter linearly**: R16F, RG16F and RGBA16F read halfway between two texels
+  give their mean [dk: texl1 f16filter].
+- **LOD replace truncates the LOD**: a NEAREST_MIPMAP_NEAREST read at LOD 1.75 took level 1
+  (OpenGL's rule takes level 2); passing ceil(lod + 0.5) − 1 is exact [dk: texl1, es3ui gradoff].
+  LOD replace works on CUBE textures and on arrays' computed state [dk: texl1 cubelod, arraylod].
+- **CUBE_ARBITRARY is no cube to an SMP of three coordinates**: words of libgxm's form
+  (type 7, width − 1 and height − 1) over a 16x16 cube read every direction (x, y, z) as the
+  2D direction (x, y, 1): face +Z's slot, s = (x + 1)/2, t = (1 − y)/2, z and any third
+  coordinate ignored; claiming 12 texels a side spans 12 [dk: cprobe, es3ui cubeprobe2].
+- **No seamless cube filtering**: a linear read across a face edge clamps to the face
+  (dEQP texture.filtering.cube.*), and neither the DDK nor libgxm has a setting for it.
 - **None of these is a layout of x-first 8x8 tiles** (x in the low bit of their Morton order).
   Read as a SWIZZLED texture 8 texels wide, though, a texture of such tiles is its tiles
   stacked, each one transposed: a copy to a readable layout is a draw of plain quads with
