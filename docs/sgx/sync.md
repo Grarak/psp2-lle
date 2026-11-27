@@ -22,6 +22,9 @@ memory, takes several layers, each guaranteeing less than it seems to:
 - **Stores**: `idf drc0, st` + `wdf drc0` waits until the memory system has **accepted** the stores
   before it, which is not the same as their being in memory: they may sit in the SLC (layer 3).
   Sony fences its stores this way 178 times in program A [fw: program A].
+- **A store waits for no load**: a store whose value an earlier load still has in flight stores
+  the register's old contents, and a store to a word an earlier load reads can reach memory
+  before that read. A `wdf` on the loads' counter goes before such a store [dk: android-gltest].
 - **The first run after a takeover never returns from a store fence with no store before it**;
   later runs fence freely ([microkernel.md](microkernel.md)) [dk: mk-probe].
 
@@ -38,6 +41,9 @@ once a tile it costs about 1% of a render's 3D, before every emit 40% ([pbe.md](
 - **A store is in memory only after an SLC flush**, or at once on a cache-consistent page with
   BYP_CC.
 - **A program's last store is no fence for its earlier ones.**
+- **The SLC writes a dirty line back whole**: a CPU write to memory whose line the GPU holds
+  dirty is lost at the write-back. Words the CPU writes after the GPU wrote others of the line
+  (a stream link after lists a program wrote) need a line of their own [dk: android-indirect].
 - **Sony's microkernel flushes a data master's lines before it reports that unit's completion**:
   the vertex data master's after a TA (A 0x078E, before the status values at A 0x0794), the pixel
   data master's after a 3D [fw: program A].
