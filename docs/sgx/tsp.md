@@ -82,9 +82,14 @@ register 0xFF ([usse-instructions.md](usse-instructions.md)).
   the barycentric mix [dk: android-flat, flatwhich]. The shade model only moves what the
   clipper's new vertices carry: a triangle reaching past the clip edges read vertex 0's word
   exactly with shade model 1, mixes with 2 and 3 [dk: flatwhich].
-- **An iterated word keeps 17 significant bits**: a float whose three vertices differed only in
-  the last bits came back with its low 8 mantissa bits cleared, and an integer's bits read as a
-  NaN came back as the canonical NaN 0x7FFFFF00 [dk: android-flat].
+- **An iterated word keeps 16 significant bits, truncated toward zero**: a float whose three
+  vertices differed only in the last bits came back with its low 8 mantissa bits cleared
+  (15 stored bits and the implicit one), and an integer's bits read as a NaN came back as the
+  canonical NaN 0x7FFFFF00 [dk: android-flat]. Integers sent as floats show the truncation, after
+  an error just short of the value: at all three vertices alike, 65535 and 65281 came back one
+  lower and -19661 one higher, toward zero, while 13107 and 32704 came back exact; signed
+  16-bit values moved a quarter away from zero before rounding all came back exact
+  [dk: flatwhich, yv12a].
 
 ## Texture reads
 
