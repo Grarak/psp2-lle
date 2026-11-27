@@ -76,9 +76,12 @@ register 0xFF ([usse-instructions.md](usse-instructions.md)).
 - **A texture coordinate set ignores the flat-shading field**: with FLATSHADE vertex 2 in its
   issue word it came back interpolated (a list triangle's three different words gave their
   barycentric mix at the centre). Colours follow the MTE's shade model, texture coordinates are
-  always Gouraud [b: the DDK's GLES1]; marking the set a colour (MTE control COORDISCOL) with
-  the shade model at vertex 2 changed the value but did not give vertex 2's either
-  [dk: android-flat].
+  always Gouraud [b: the DDK's GLES1]. Inside the viewport no setting made a set flat: the
+  issue's flat field 0-3, the VDM index list's flat field (word 2 bits 26:25) 0-2 and the MTE
+  shade model (control bits 18:17) 1-3, each with the set marked a colour (COORDISCOL), all gave
+  the barycentric mix [dk: android-flat, flatwhich]. The shade model only moves what the
+  clipper's new vertices carry: a triangle reaching past the clip edges read vertex 0's word
+  exactly with shade model 1, mixes with 2 and 3 [dk: flatwhich].
 - **An iterated word keeps 17 significant bits**: a float whose three vertices differed only in
   the last bits came back with its low 8 mantissa bits cleared, and an integer's bits read as a
   NaN came back as the canonical NaN 0x7FFFFF00 [dk: android-flat].
