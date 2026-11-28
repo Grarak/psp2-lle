@@ -312,8 +312,13 @@ Sony's shell depth (0x025440E8) is D16 with EXTERNALZBUFFER and 30 tiles a row.
   texel block at the pixel tile's place counted in samples x 1 (tile (1, 0) at texel 32, not
   64), holding 16x16 pixels, each a 2x2 block of one value; the other three quarters land on it
   or nowhere, and the texels past 64 x 64 of a 128 x 128 target stay as they were
-  [dk: android-msdump]. How the PBE stores all of a 4x tile unresolved is open (libgxm allows a
-  4x surface without downscale, so its end of tile does).
+  [dk: android-msdump]. In that store each 16x16 task's emit (PIPENUMBER 0-3 by its 16-texel
+  block, as at 1x) writes 16x16 texels at its 16x16 place: texel (2a, 2b), b < 4, is
+  o(4m + 2) with m = a0 | a1 << 1 | b0 << 2 | a2 << 3 | b1 << 4 (bits of a and b); the other
+  texels come from no o register the end of tile wrote, and o0-o1, o3-o5 and o7 reach none. The
+  o registers of a 4x task so hold four words a pixel and the 1x emit takes one in four
+  [dk: android-eotprobe]. How the PBE stores all of a 4x tile unresolved is open (libgxm allows
+  a 4x surface without downscale, so its end of tile does).
 
 ## Macrotiles, cores and order
 
