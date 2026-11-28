@@ -64,7 +64,7 @@ and its mask, and the BLIT flags below [dk: ptla].
 | Feature | Measured |
 |---|---|
 | **Layouts** (surface word bits 23:22) | 0 strided; 1 32x32 tiles, row-major inside; 2 Morton with y in the low bit. Both round-trip to linear exactly, **whole surfaces only**: a twiddled surface's rectangle starts at (0, 0) with a power-of-two width and height (every side from 1 to 64 measured), a tiled one's at (0, 0) in multiples of 32. The PowerVR driver's 2D transfers refuse anything else, tiled to twiddled and back too, and copy twiddled to twiddled as strided (PVR_PSP2 `sgxtransfer_2d.c`; of these only the twiddled part below was run). Part of a twiddled surface (7x2 at x 1 of an 8x8, 12x5 at (1, 1) of a 16x16) leaves the unit busy for good [dk: android-ptla] |
-| **Formats** | 8888 (6), 565 (3), 4444 (1), 1555 (2), 2101010 (13), RAW32 (17), U8 (0), S8 (14), U88 (4), 888 (5) |
+| **Formats** | 8888 (6), 565 (3), 4444 (1), 1555 (2), 2101010 (13), RAW32 (17), RAW64 (18), RAW128 (19), U8 (0), S8 (14), U88 (4), 888 (5). RAW32, RAW64 and RAW128 twiddle exactly: 4-, 8- and 16-byte texels in Morton order, so BC1 and BC2/BC3 blocks too [dk: android-ptla-raw] |
 | **Conversions** | narrowing truncates; 2101010's 10-bit channels are c << 2 \| c >> 6 and its alpha the top two bits; U8, S8, U88 and 888 store the low 1, 1, 2 and 3 bytes of the 8888 word (S8 equals U8 byte for byte) |
 | **Byte copies** | a U8 to U8 copy moves bytes exactly, from and to any byte: from surface addresses a word apart, SRCOFF's x and the destination's x count the bytes past them. Nine copies of 1 to 9000 bytes (source and destination offsets 0 to 3, CDRAM and main memory, one reading what the one queued before it wrote) matched byte for byte with the bytes around them untouched [dk: byte-copies] |
 | **Fills** | the fill colour is an 8888 word converted to the destination's format, **except into 2101010, where the word is written raw** |
@@ -73,7 +73,7 @@ and its mask, and the BLIT flags below [dk: ptla].
 | **Copy order** | BLIT COPYORDER (bits 1:0) names the corner the start coordinates give, for source and destination alike: 0 top-left, 1 bottom-right, 2 top-right, 3 bottom-left. **A blit reads its whole source before it writes**: an overlapping copy is exact in every order. Two blits are not ordered that way |
 | **Edges** | a right-to-left rectangle's left edge, x − (width − 1), wraps at 13 bits and the row runs right from it without wrapping again; y wraps at 13 bits |
 | ROT (bits 3:2), UPSCALE (bit 6 with CTRL's factors) | ran to completion; not decoded |
-| Not run | the YUV formats (7-12), 888 with swizzle (16), RAW64 and RAW128 (18, 19), FENCE |
+| Not run | the YUV formats (7-12), 888 with swizzle (16), FENCE |
 
 - **With an 8-pixel stride its Morton layout is a row of x-first 8x8 tiles** ([pbe.md](pbe.md)),
   so it can decode buffers in that layout into a linear (transposed) picture and encode them
