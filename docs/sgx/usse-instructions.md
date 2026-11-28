@@ -285,6 +285,13 @@ unsigned bytes [dk: usse, usse-sop, sop2-product].
   ([usse.md](usse.md#skipinv) for the bit that broke it in loops) [dk: unitest uni8].
 - **A store's repeat count does not repeat it**: `str.x2` did not write the next register
   [dk: mk-probe].
+- **The LOCAL address mode** (address mode 1) gives each instance memory of its own: the offset
+  register's hi16 times the instance's number is added to the base. The PowerVR compiler spills
+  this way, a pipe's area at the scratch base + (core × 4 + pipe) × 64 instances × the stride,
+  from CORENUMBER and PIPENUMBER [b: usc2 regalloc.c SetupSpillArea]. A store adds the
+  register's lo16 bytes too; a fetch of four ignores lo16 (0, 4, 8 and 16 read alike) and reads
+  from one word past its base, so a load at byte k moves the base by k − 4. With 64 instances a
+  pipe and 16 pipes, 4096 compute invocations kept their words apart [dk: android-scratch].
 - **A store fence** (`idf drc0, st`, then `wdf drc0`) waits until the memory system has accepted
   the stores before it: accepted by the SLC, not in memory ([sync.md](sync.md)). **A fence with
   no store before it stops the GPU**: a pixel program of the fence and its colour alone faulted
