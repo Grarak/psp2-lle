@@ -299,6 +299,12 @@ Sony's shell depth (0x025440E8) is D16 with EXTERNALZBUFFER and 30 tiles a row.
 - **A partial render in a multisampled scene resolves early**: the reload gives every sample of a
   pixel the stored average (rows where one of four samples was white come back all 0x3F), and
   later geometry blends with that.
+- **A per-sample run** (PHAS rate sample, [usse-instructions.md](usse-instructions.md)): at 4x
+  the special register INSTNRINSLOT (25) is the run's sample, 0 to 3, in every pixel; the
+  iterators give the pixel's centre in every sample, not the sample's position, and gradients
+  still run across pixels. INSTNRINTASK (40) is the instance's slot in its task and
+  MOEITERATIONNR (26) reads 0. At 2x INSTNRINSLOT reads the same in both samples (2 or 3 by
+  pixel pair): no register seen names a 2x sample [dk: android-sample-rate].
 
 ## Macrotiles, cores and order
 
