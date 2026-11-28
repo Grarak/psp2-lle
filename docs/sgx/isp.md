@@ -299,12 +299,21 @@ Sony's shell depth (0x025440E8) is D16 with EXTERNALZBUFFER and 30 tiles a row.
 - **A partial render in a multisampled scene resolves early**: the reload gives every sample of a
   pixel the stored average (rows where one of four samples was white come back all 0x3F), and
   later geometry blends with that.
-- **A per-sample run** (PHAS rate sample, [usse-instructions.md](usse-instructions.md)): at 4x
-  the special register INSTNRINSLOT (25) is the run's sample, 0 to 3, in every pixel; the
-  iterators give the pixel's centre in every sample, not the sample's position, and gradients
-  still run across pixels. INSTNRINTASK (40) is the instance's slot in its task and
-  MOEITERATIONNR (26) reads 0. At 2x INSTNRINSLOT reads the same in both samples (2 or 3 by
-  pixel pair): no register seen names a 2x sample [dk: android-sample-rate].
+- **A per-sample run** (PHAS rate sample, [usse-instructions.md](usse-instructions.md)) **is not
+  shown to run per sample.** Its 4x target's memory, read raw, holds one value for all four
+  samples of each pixel, and INSTNRINSLOT (25) in that value is the pixel's place in its 2x2
+  quad ((x & 1) + 2 (y & 1)), not a sample [dk: android-msdump]. The earlier reading that
+  INSTNRINSLOT is the sample read the samples back through a texture whose coordinates ran at
+  twice the texels over that layout, which gives exactly that [dk: android-sample-rate]. The
+  iterators give the pixel's centre and gradients run across pixels. INSTNRINTASK (40) is the
+  instance's slot in its task, MOEITERATIONNR (26) reads 0. No register seen names a sample.
+- **A 4x render stored by plain emits** (the 1x end of tile: one LINEAR emit a 16x16 task,
+  TILERELATIVE, sizes and clip in samples) **stores a quarter of each pixel tile**: a 32x32
+  texel block at the pixel tile's place counted in samples x 1 (tile (1, 0) at texel 32, not
+  64), holding 16x16 pixels, each a 2x2 block of one value; the other three quarters land on it
+  or nowhere, and the texels past 64 x 64 of a 128 x 128 target stay as they were
+  [dk: android-msdump]. How the PBE stores all of a 4x tile unresolved is open (libgxm allows a
+  4x surface without downscale, so its end of tile does).
 
 ## Macrotiles, cores and order
 
