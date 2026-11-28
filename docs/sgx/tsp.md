@@ -89,7 +89,9 @@ register 0xFF ([usse-instructions.md](usse-instructions.md)).
   an error just short of the value: at all three vertices alike, 65535 and 65281 came back one
   lower and -19661 one higher, toward zero, while 13107 and 32704 came back exact; signed
   16-bit values moved a quarter away from zero before rounding all came back exact
-  [dk: flatwhich, yv12a].
+  [dk: flatwhich, yv12a]. **A whole number iterated alike at all three vertices is not
+  safe to truncate**: an array layer sent as 8.0 at each vertex and converted toward zero
+  read layer 7 in every pixel [dk: android-copy-layer].
 
 ## Texture reads
 
