@@ -306,7 +306,14 @@ Sony's shell depth (0x025440E8) is D16 with EXTERNALZBUFFER and 30 tiles a row.
   INSTNRINSLOT is the sample read the samples back through a texture whose coordinates ran at
   twice the texels over that layout, which gives exactly that [dk: android-sample-rate]. The
   iterators give the pixel's centre and gradients run across pixels. INSTNRINTASK (40) is the
-  instance's slot in its task, MOEITERATIONNR (26) reads 0. No register seen names a sample.
+  instance's slot in its task, MOEITERATIONNR (26) reads 0.
+- **The run is per sample, and INSTANCEVALIDMASK (20) is 1 << its sample** at 4x: drawn into a
+  resolved 4x target with the register's bits 0-2 as colour, each bit was set in one sample
+  of every pixel (all three channels 63, the average of one 255 and three 0); gl_SampleID as
+  that bit's index then took all four values in every pixel (bits 0 and 1 at 127, bit 2 at 0).
+  Of the other special registers 16-28 and 40-47, only SEQUENCENUMBER (19, all three bits
+  differing in 1008 of 1024 pixels), TASKID (21) and 22 differed between a pixel's samples, none
+  as an index [dk: android-sample-id].
 - **A 4x render stored by plain emits** (the 1x end of tile: one LINEAR emit a 16x16 task,
   TILERELATIVE, sizes and clip in samples) **stores a quarter of each pixel tile**: a 32x32
   texel block at the pixel tile's place counted in samples x 1 (tile (1, 0) at texel 32, not
