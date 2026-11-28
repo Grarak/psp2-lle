@@ -184,6 +184,11 @@ libgxm computes it with its own routine [fw: libgxm `CalculatePixelDMSInfo`]:
 - a pixel's size is its primary attributes plus temporaries (the temporaries rounded up to an
   even count), aligned to 4.
 
+PIXELSIZE has five bits, so a pixel takes at most 124 registers. 64 primary attributes and 64
+temporaries are 32 fours, which is out of the field's range: the word said none, the pixel task's
+instances shared their registers and the GPU stopped [dk: android-pixel-size]. The compiler keeps
+the two banks to 124 together.
+
 So the inputs count as much as the temporaries: a pixel of 32 registers or fewer gets four
 tasks, 24 five, 16 eight [fw: libgxm]. The vertex word (index list word 5) is computed the same
 way with input instances = min((0x900 − 126 − the SA aligned to 32) / 3 / input size, 8)
