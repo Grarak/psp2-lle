@@ -289,6 +289,11 @@ Sony's shell depth (0x025440E8) is D16 with EXTERNALZBUFFER and 30 tiles a row.
   2, MTILE stride 8); TE_SCREEN counts pixel tiles (0 for that target); the region array holds the
   sample tiles (ISP_RGN size 0x300 = 2 × 2 macrotiles × 4 × 4 tiles × 12). The depth is I24ZI8S,
   tiled, one 32x32-sample tile a row.
+- **A multisampled depth buffer holds whole pixel tiles of samples**: the ZLS loads and stores
+  every sample tile of a pixel tile (4x: 64x64 samples for 32x32 pixels), so a row is
+  align(w, 32) × sx samples and there are align(h, 32) × sy rows. Padded in samples instead
+  (align(h × sy, 32) rows), a 32x16 4x I24ZI8S target of 8 KiB got 32 rows, and the store wrote
+  the tile's other 32 rows one page past its end (a BIF fault, requestor 9) [dk: android-pgo].
 - **The 2x resolve is the plain averaging emit**: libgxm's store of a 32x32 2x target is one emit a
   tile, LINEAR U8888, sideband 5 (SCALE_AA and TILERELATIVE), sizes and clip 32x32 in pixels, as
   for 4x: the emit carries no sample count, and of the 3D's registers only 3D_AA_MODE, the

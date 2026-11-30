@@ -128,6 +128,9 @@ A 3D can run while an appended TA is stalled: it draws what was binned before, e
 
 ### A partial render while the TA is mid-scene
 
+Browsers' scenes need it: one Chromium render under Speedometer binned 1758 pages (6.9 MiB) and
+stalled for good on an 8 MiB buffer [dk: android-pgo]; libgxm's buffer is 16 MiB.
+
 A TA stalled mid-scene has streams open in the tail pointer cache. Sony's handler aborts it before
 the 3D [fw: program A 0x1343-0x1391, 0x1217, 0x13c8-0x13e5]:
 1. on the stalled core: MTE_OTPM_OP (0x024C) CSM_INV (1), poll OTPM_INV (EVENT_STATUS bit 20);
