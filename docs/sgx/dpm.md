@@ -126,6 +126,36 @@ A 3D can run while an appended TA is stalled: it draws what was binned before, e
 - GLOBAL (DEALLOCATE bit 0) made no difference with no global pages.
 - A deallocating render without PARTIAL_RENDER also moves the lists' STATUS2 registers.
 
+### A partial render while the TA is mid-scene
+
+A TA stalled mid-scene has streams open in the tail pointer cache. Sony's handler aborts it before
+the 3D [fw: program A 0x1343-0x1391, 0x1217, 0x13c8-0x13e5]:
+1. on the stalled core: MTE_OTPM_OP (0x024C) CSM_INV (1), poll OTPM_INV (EVENT_STATUS bit 20);
+   DPM_ABORT_STATUS_MTILE = 0x10; DPM_OUTOFMEM = 4; poll 0x0260 bit 0; copy 0x0258 and 0x025C to
+   the master's; the master's DPM_OUTOFMEM = 4;
+2. wait for TA_TERMINATE (EVENT_STATUS bit 12, IR0 MPTATERMINATE); wait until the TA signature
+   (0x0904-0x090C) reads the same twice, 2500 spins apart; write bit 12 into the stalled core's
+   EVENT_STATUS and clear bank 0's;
+3. the 3D as after a TA, without the TPC flush: the context store, clear and load,
+   DEALLOCATE 3, PARTIAL_RENDER 1;
+4. at its end: DPM_MTILE_ABORTED (0x0750) from the master's (0x4820), the stalled core's
+   DPM_TASK_CONTROL CLEAR and its DPM_CONTROL_CLEAR, PARTIAL_RENDER 0; RESTART to the stalled core
+   and bank 0.
+
+Sony writes DPM_LSS_PARTIAL_CONTEXT (0x065C) 1 around the context requests only when its TA
+flags lack bit 1, which its abort sets: after an abort it stays 0.
+
+Measured with this sequence [dk: android-spm]:
+- **A TPC flush never completes while the TA is stalled** (the poll ran out).
+- **The stalled TA keeps the PDS clocked** beside its TA, TE and MTE (CLKGATESTATUS 0x001888F8)
+  through the partial 3D: a wait for the 3D units to idle must leave the PDS out.
+- **Partial renders are exact:** 3 to 9 a render, at 1x, 2x and 4x, with depth and stencil stored
+  in each and loaded after, and the target loaded through the background after each. 170
+  renders after them ran normally.
+- **With LSS_PARTIAL_CONTEXT 1 around the context requests** a partial render completed, and a
+  later scene's TA then faulted at page 0xFFFF of the parameter buffer's window: the free list
+  broken.
+
 ### The deadlock
 
 **A TA that runs out of pages while other binned scenes wait for their 3D stops the GPU for
