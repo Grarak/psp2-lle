@@ -367,7 +367,15 @@ SceShell's surfaces scan out on plane b, alternating between two banks in CDRAM.
 SPI2, display off and sleep in; both heads keep streaming. On suspend SceHdmi blanks the bridge,
 DSI1 is disabled, gated, put in reset and its PLL stopped; DSI0 is disabled (Misc +0x140 = 1),
 SPI2 is put in reset and the panel's supply (GPIO0 port 0) dropped. At resume every register value
-is the same as at boot.
+is the same as at boot. The resume's order: SPI2 out of reset and its clock on, GPIO0 port 0 made
+an output, the IFTU's clock and reset, DSI0's PLL, clock and reset, Misc +0x140 cleared, then port
+0 set, 120 ms and the panel's start as at boot.
+
+A standby loses the display blocks' state: the IFTU's planes come back with their CSC words at
+reset values and GPIO bank 0 with its outputs cleared (below in [GPIO](peripherals.md#gpio)). On
+the DevKit's OLED after a standby, plane b scanning over a blank plane a with merge mode 2 showed
+black while the panel reported itself on; plane a alone with merge mode 0, the boot's set-up,
+showed the picture. The emulator shows both.
 
 ## The OLED panel
 

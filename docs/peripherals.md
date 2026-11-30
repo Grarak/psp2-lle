@@ -23,6 +23,10 @@ driven by SceLowio.
 
 Each gate is an interrupt ([Interrupts](interrupts.md#gpio-gate-interrupts)).
 
+A port takes a set only while it is an output: after a standby the bank's outputs are cleared, and
+a set written before the port's mode left GPIO0 port 0 low on the DevKit, while the mode first and
+then the set raised it. The Vita OS's resume writes the mode first.
+
 **GPIO0 ports:**
 
 | Port | Use |
