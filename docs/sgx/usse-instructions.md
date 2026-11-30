@@ -255,6 +255,10 @@ unsigned bytes [dk: usse, usse-sop, sop2-product].
   11:10), zero none/zero/non-zero (`hi` 9:8), joined by AND (`hi` bit 7) or OR; a test that is
   none counts as true. **Zero counts as positive.** Sony's microkernel depends on it (its slot
   check, A 0x0D71) [hdr; fw: program A].
+- **A float equality never holds for infinities.** A float VTST tests a − b, and inf − inf is a
+  NaN, neither zero nor equal: +inf == +inf tests false (GLSL's isinf, |x| == inf, was false for
+  an infinity). An equality with an infinity compares the words with the integer VTST instead
+  (an infinity has one encoding; |x| is the word with bit 31 clear) [dk: android-isinf].
 - VECMAD and VECNONMAD cannot end a phase (their `hi` bit 18 is another field); the single-issue
   forms, VECCOMPLEX, VMOVC and VPCK take END at `hi` 18 [hdr].
 
