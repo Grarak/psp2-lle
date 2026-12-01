@@ -100,7 +100,7 @@ Each block is mapped as 4 KiB of uncached device memory.
 | +0x80, +0x84, +0x88 | destination addresses (IFTU2) |
 | +0xA0 | output pixel format |
 | +0xA4, +0xA8 | output width, height |
-| +0xB4, +0xB8 | destination row padding (IFTU2) |
+| +0xB4, +0xB8 | destination row padding (IFTU2): bytes past the data at the end of each row, plane 0 and the chroma planes. `ksceIftuCsc` writes (width >> 1) & 0xF to +0xB8, so its 4:2:0 chroma rows are a multiple of 16 bytes: a 432-wide picture's are 224 apart, not 216 [dk: omx5] |
 | +0xC0, +0xC4 | horizontal and vertical inverse scale, 16.16 (0x10000 = 1:1) |
 | +0xC8, +0xCC, +0xD0, +0xD4 | destination x, y, width, height |
 
