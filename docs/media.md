@@ -132,6 +132,37 @@ consecutive commands, picked by the decoder type in six wrappers (avcodec.skprx 
 and 0x1008 with an argument of 1) 0xC0–0xC5, 0x1006 from 0x100 and 0x1007 from 0x110. The 0x100
 above is the first of type 0x1006's.
 
+What the family's first four do, from a DevKit trace of Sony's own MP3 and AAC decodes (a kernel
+plugin hooking `SceAvcodec`'s import of the wrapper's request function while an app drove
+`sceAudiodec`):
+
+| Offset | Request | Block in, block out |
+|---|---|---|
+| +0 | the decoder's memory size (`sceAudiodecInitLibrary`) | the handle's codec; word 9 the size (MP3 0x5BC0, AAC-LC 0x15BC0) |
+| +1 | create | handle, memory, the stream's info |
+| +2 | delete | as create |
+| +3 | decode one frame | ES and PCM addresses and room; words 2 and 4 the bytes consumed and decoded |
+
+Each takes a 0x80-byte block as its first argument, which the wrapper copies into scratch memory
+(0x1F85FC00 here) and back after the reply. Its words: 0 the handle ((codec & 0x3FFF) << 16 |
+the stream's index), 1 the ES buffer, 2 the ES bytes, 3 the PCM buffer, 4 the PCM bytes, 5 the
+word length (16), 8 and 9 the decoder's memory and size, from 12 `SceAudiodecInfo` (its size
+first). For a decode the ES buffer goes by its physical address (the wrapper cleans the ARM's
+cache) and the PCM to a bounce area in scratch memory just below the block (0x1F85E800 for MP3,
+0x1F85DC00 for AAC), copied out after; the kernel puts its own sizes in words 2 and 4 whatever the
+caller passed: MP3 0x5A1 and 0x1200, AAC 0x700 and 0x1000. Decode's other arguments are 1, 0 and
+1 (frames, and blocks); the reply's result is the slot's word 6, 0 on success. The decoder's
+memory is a 0x1F2 kind 1 request (0xD0A45700, in the 2 MiB heap seen through the public window);
+`sceAudiodecTermLibrary` sends no codec request, only the memory's 0x1F3. Sony's MP3 output
+matched ffmpeg's to one least significant bit (10 s, 192 kbps); its AAC-LC differs from
+ffmpeg's by a mean of 22 against an RMS of 987, two decoders' rounding.
+
+**Venezia's own memory table.** The image carries its heaps at local 0x800340: a count (7), then
+{key, base, size}: 0x1000 at 0x40A00000 (2 MiB), 0x3000 at 0x20000000 (128 MiB of CDRAM),
+0x1000000 at 0x40960000, 0x1000001 at 0x40958000, 0x2001000 at 0x40810800, 0xFFFFFFFE at
+0x40957000 and 0xFFFFFFFF at 0x4E0000 (MPE-internal). All but the CDRAM heap lie in the 4 MiB
+from 0x40800000, which is why the image has to be loaded there.
+
 **Memory.** Command 0x1F2 kind 1 allocates from a heap looked up by key in a table of {key,
 base, size}: key 0x1000 is 2 MB at physical 0x40A00000, key 0x3000 128 MB at 0x20000000 (CDRAM),
 each with a first-fit allocator whose free list starts at the heap's top.
