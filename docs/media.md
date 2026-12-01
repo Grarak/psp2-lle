@@ -126,6 +126,12 @@ high half marks the slot pending.
 The wrapper holds the eight permits of `SceCodecEngineDsp0Rpc` until start-up command 0x1F7 is
 answered, so every later request waits for it.
 
+**Audio decoders.** `SceAvcodec`'s audio decoder sends each codec's requests from a family of six
+consecutive commands, picked by the decoder type in six wrappers (avcodec.skprx 3.65
+0x81004DD0–0x8100505C): ATRAC9 (type 0x1003) from 0x80, MP3 (0x1004) 0xB0–0xB5, AAC (0x1005,
+and 0x1008 with an argument of 1) 0xC0–0xC5, 0x1006 from 0x100 and 0x1007 from 0x110. The 0x100
+above is the first of type 0x1006's.
+
 **Memory.** Command 0x1F2 kind 1 allocates from a heap looked up by key in a table of {key,
 base, size}: key 0x1000 is 2 MB at physical 0x40A00000, key 0x3000 128 MB at 0x20000000 (CDRAM),
 each with a first-fit allocator whose free list starts at the heap's top.
