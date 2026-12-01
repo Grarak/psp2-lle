@@ -236,6 +236,23 @@ steps, which the wrapper's export 0x18197103 sets before the first conversion; w
 reads nothing. The destination may be RGB or YCbCr (4:2:0 planar, NV12): the 4:2:0 output is
 byte for byte the decoded picture.
 
+**Output order.** The units put each picture on the output queue as they finish it. They order
+pictures by display time only when every PES header carries a DTS that is the container's: the
+first unit's PTS less the reordering delay, then one frame duration a unit. With a PTS alone they
+come out in decoding order, and a DTS off by a whole step or by half of one gave no pictures or
+stalled (DevKit, 2026-12-01). Taking a picture off the queue (its read word) and releasing its
+frame (the picture description's state word set to 1) are separate steps, so a decoder can keep
+frames while later pictures come and put them out in PTS order itself, as H.264's output process
+bumps them (the SPS's `max_num_reorder_frames`); Linux's driver does that.
+
+**End and close.** The end of a stream is a byte in the ring's descriptor (stream buffer 0, +0xC
+bits 16–23) set to 1 under lock 3 (`0x81005f3c`): the units put out the pictures they hold, then
+clear the byte and send status 15. Closing the stream (`0x81005308`) gives engines 0, 1 and 0x20
+of the query slot the command pair {0x84000, 0x2010000}, retires the stream's task, points the
+configuration's +0xC at the close task and waits for each engine's low byte to read 1; then the
+configuration's +0x114 is cleared and the units are suspended. Without the close, the next
+stream's start fails.
+
 **Under Linux** (DevKit, 2026-12-01) the units decode the same test clip to the same frame memory,
 byte for byte, as Sony's decoder under the Vita OS. The comparison was taken live: an app driving
 `sceAvcdecDecode` step by step and a kernel plugin copying the block, the ring and the work memory
