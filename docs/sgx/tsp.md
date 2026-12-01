@@ -91,7 +91,11 @@ register 0xFF ([usse-instructions.md](usse-instructions.md)).
   16-bit values moved a quarter away from zero before rounding all came back exact
   [dk: flatwhich, yv12a]. **A whole number iterated alike at all three vertices is not
   safe to truncate**: an array layer sent as 8.0 at each vertex and converted toward zero
-  read layer 7 in every pixel [dk: android-copy-layer].
+  read layer 7 in every pixel [dk: android-copy-layer]. It depends on the triangles: 1.0 to 4.0 alike at
+  every vertex of a 4x4 grid of quads in a 128x112 viewport (32 triangles of 32x28 pixels)
+  converted one lower in every pixel, at any viewport offset, while the same values over a
+  two-triangle 16x16 strip converted exactly; raising the value by 2^-14 of itself before the
+  conversion gave the right integer in every pixel [dk: android-lod-varying].
 
 ## Texture reads
 
