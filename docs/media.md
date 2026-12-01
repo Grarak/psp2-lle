@@ -181,6 +181,12 @@ reset released. The VIP starts without +0xE08 and +0xE44 and with Venezia held i
 unit's +8 (and 2 into unit 1's +0xC) and rings both doorbells, +0x150 first; each unit clears its
 doorbell word to acknowledge.
 
+**Modes.** Sony's mode switch writes the mode + 1 into both units' command words (+8 and +0x28),
+then the doorbells, unit 0's (+0x150) and unit 1's (+0x154); the units clear the command word.
+Mode 3 is a suspend: both state words go to 5 (the player suspends the VIP right after starting
+it and waits for 5 and 5). Mode 4 resumes: Sony first copies back the areas it saved, then waits
+for both states to read 1 or both 2. On the DevKit under Linux both take well under a second.
+
 **The processing units.** Both leave reset at address 0; the reset code reads `ID` bits 16–17
 and jumps through a table at 0x200 to PU0 (0x804438) or PU1 (0x8248B8). Each has private local
 memory at 0x200000 (8 KB of code, data from 0x202000, stack at 0x202400) that a local DMA fills
