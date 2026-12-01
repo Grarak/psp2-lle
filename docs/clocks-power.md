@@ -121,7 +121,7 @@ secure world.
 | +0x90, +0x94 | LPDDR2 main, sub (secure) | 1 = about 170 MHz, the only setting used |
 | +0xA0, +0xC0 | (secure) | start and stop handshakes of SMC 0x110 |
 | +0xB0 | memory card | 0x10000 = 20, 0x10001 = 40, 0x10002 = 60 MHz; 20 MHz by default |
-| +0xC4 | GPU crossbar and Compat (secure) | 0 = 166 MHz (Compat 333), 1 = 111, 2 = 83 |
+| +0xC4 | GPU crossbar and Compat (secure) | 0 = 166 MHz (Compat 333); 1 and 2 below, the wiki and ScePower disagree on which is 111 |
 | +0x100 | DSI1 pixel PLL | [Display](display.md) |
 | +0x180 | DSI0 pixel PLL | [Display](display.md) |
 | +0x1D0 | HDMI | enable |
@@ -174,10 +174,17 @@ up to 111 MHz, +0x4C or +0x44 (by SoC revision) up to 166 MHz, +0x40 at 222/222.
 highest voltage any of GPU, GPU crossbar and Compat needs. A change runs with interrupts off:
 SMC 0x11B(0xF00, 0), at least 3 µs of system time, the write to +0x10, SMC 0x11B(0xF00, 1). SMC
 0x11B writes a mask to SceGrab +0x200/+0x204 and polls +0x208/+0x20C until the GPU's bus masters
-are idle. Selector 0/0 goes through another SceLowio export instead.
+are idle; it returns 0, or 0x803F0B00 for a mask above bit 11. SceGpuEs4's hooks around the change
+only note the new rate (`PVRSRVDevicePre/PostClockSpeedChange` without idling the GPU). A request
+of 0 MHz goes through another SceLowio export instead.
 
-**GPU crossbar.** SMC 0x114 operation 2 sets +0xC4 and refuses 3 and above; ScePower's maximum is
-166 MHz, and the secure kernel loader writes 0 at boot.
+**GPU crossbar.** SMC 0x114 operation 2 sets +0xC4 and refuses 3 and above, operation 3 reads it
+back; ScePower's maximum is 166 MHz, and the secure kernel loader writes 0 at boot. The wiki gives
+1 = 111 and 2 = 83 MHz, but `kscePowerSetGpuXbarClockFrequency` maps requests below 84 MHz to 1,
+84–111 MHz to 2 and 112–166 MHz to 0, and its start asks for 111 MHz (2): 2 = 111 and 1 = 83 is
+the reading that fits ScePower (with Compat 222 at 2, half of it, as 333 is at 0); not measured.
+ScePower waits for a vblank before the write, and makes it only while Compat's clock is 0, raising
+VDDG first to the crossbar's ID (+0x48 to 111 MHz, the 166 MHz word above).
 
 **Main bus.** Second Loader sets 6. SMC 0x114 operation 0 accepts only 2–6 and steps through a 5 ×
 5 route table (6 → 5 writes 4, 5; 5 → 6 writes 4, 6). ScePower's maximum is 222 MHz. Second
