@@ -47,6 +47,9 @@ or through the test driver; "Sony's compiler" is psp2cgc's output.
   PIPENUMBER 17, OUTPUTBASE 18, SEQUENCENUMBER 19, INSTANCEVALIDMASK 20, TASKID 21,
   SLOTNUMBER 22, QUADRANTX 23, TILEY 24, INSTNRINTASK 40, TILEXY 43, CORENUMBER 45 [hdr; values
   measured in [pbe.md](pbe.md)].
+- **BFCONTROL's bit 0** is set in a pixel program for a triangle counter-clockwise in normalised
+  device coordinates, whichever way the viewport turns y, unlike the ISP's cull winding, which
+  follows the flip [dk: android-face].
 
 ## Vector float operations
 
