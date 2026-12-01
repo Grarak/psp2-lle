@@ -173,6 +173,14 @@ gate +0x30 = 2, then 0; resets +0x180 and +0x17C released. Venezia's start follo
 = 5, gate +0x30 = 1, ScePervasive2 +0xE08 = 0xFFFF0000 and +0xE44 = 1, the windows, and its
 reset released. The VIP starts without +0xE08 and +0xE44 and with Venezia held in reset.
 
+**A player's start, traced** (QEMU, 3.65, SceAvPlayer opening an H.264 MP4): gate +0x34 = 1, reset
++0x180 released, ScePervasive2 +0x100 = 0x40C00000, +0x114 = +0x11C = 0 (no instance memory yet),
++0xF6C = +0xF68 = 0, +0x120 = +0xF70 = 0x1D000000, +0x200 = 0x1D001100, +0x204–+0x210 =
+0x40200000, 0x40C00000, 0x40D00000, 0x42600000 (region 9 is the block itself), BaseClk +0x30 = 6
+(222 MHz), reset +0x34 released. Once both state words read 1 the ARM writes command 4 into each
+unit's +8 (and 2 into unit 1's +0xC) and rings both doorbells, +0x150 first; each unit clears its
+doorbell word to acknowledge.
+
 **The processing units.** Both leave reset at address 0; the reset code reads `ID` bits 16–17
 and jumps through a table at 0x200 to PU0 (0x804438) or PU1 (0x8248B8). Each has private local
 memory at 0x200000 (8 KB of code, data from 0x202000, stack at 0x202400) that a local DMA fills
