@@ -205,6 +205,32 @@ wrapper's export 0xB420ABAC):
 - After the submission the ARM sleeps on the VIP's event flag (bits 0x3B04, set from the units'
   interrupts) and then reads the decoded pictures off the output queue.
 
+**What the units can reach.** ScePervasive2 +0x204–+0x210 fence a range of main memory off from
+the units, the block inside it excepted. The Vita OS fences its kernel, sysmem region 1
+(0x40200000–0x42600000, the block at 0x40C00000), and `SceAvcodec` gives each decoder instance
+memory outside it (`SceVideocodecHwMemBuf_Phycont`: work at 0x42700000, the ring at 0x42B00000
+for a 480×272 stream). A buffer inside the fence reads as nothing to the decoder engines: the
+bitstream engine still moves its read position up to the write position, but takes no packet
+(Linux on the DevKit, 2026-12-01: a fence over all of main memory gave no pictures).
+
+**Sizes.** The library sizes an instance's work memory and ring by the reference pictures'
+bytes (width × height × 1.5 × references) and one picture's: up to 0x1BD800 and 0x4A400, 1.25 MiB
+of work and a 512 KiB ring; up to 0x697800 and 0x151800, 4 MiB and 1 MiB; up to 0xC00000, 7 MiB
+and 2 MiB. 480×272 with 16 references is the middle tier. The work memory is split into two
+halves (stream buffers 4 and 8); a configuration word (+0x72C) follows the ring's size.
+
+**Byte order.** The ring holds the PES stream as plain bytes (Sony's DMA copies it as is). What
+the units write is in their own order, each 64-bit unit byte-reversed for the ARM: the
+bitstream engine's output in work memory, the SEI data the library reads back (byte i at i ^ 7),
+and the pictures. A 480×272 picture fills 0x3F000 bytes of a 256 KiB slot in the frame memory
+(from +0x800): 512×336 samples in 4:2:0, the picture with a 16- and 32-sample border, in a tiled
+layout of the VIP's own that IFTU2 reads directly (source formats 0x80140000 and 0x80180000).
+
+**Under Linux** (DevKit, 2026-12-01) the units decode the same test clip to the same frame memory,
+byte for byte, as Sony's decoder under the Vita OS. The comparison was taken live: an app driving
+`sceAvcdecDecode` step by step and a kernel plugin copying the block, the ring and the work memory
+(the wrapper's instance through its process-local storage) to the host.
+
 **The processing units.** Both leave reset at address 0; the reset code reads `ID` bits 16–17
 and jumps through a table at 0x200 to PU0 (0x804438) or PU1 (0x8248B8). Each has private local
 memory at 0x200000 (8 KB of code, data from 0x202000, stack at 0x202400) that a local DMA fills
