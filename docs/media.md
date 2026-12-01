@@ -226,6 +226,16 @@ and the pictures. A 480×272 picture fills 0x3F000 bytes of a 256 KiB slot in th
 (from +0x800): 512×336 samples in 4:2:0, the picture with a 16- and 32-sample border, in a tiled
 layout of the VIP's own that IFTU2 reads directly (source formats 0x80140000 and 0x80180000).
 
+**Pictures out.** `SceAvcodec` converts each picture with IFTU2 (`ksceIftuCsc`): source format
+0x80140000, the picture's width and height, and one address, the luma as the units address it,
+which the wrapper derives from the picture description's +8 (a = +8 + 0x400010, then
+(a >> 4 & 0x1FF8000) | (a << 10 & 0x1E000000) | (a & 0xE0007FFF)): 0x20040010 for the first
+picture, wherever the frame memory lies. IFTU2 reaches the frame memory through a window of its
+own, ScePervasive2 +0xF60 (CDRAM) or +0xF64 (main memory), the frame memory's address in 1 MiB
+steps, which the wrapper's export 0x18197103 sets before the first conversion; without it IFTU2
+reads nothing. The destination may be RGB or YCbCr (4:2:0 planar, NV12): the 4:2:0 output is
+byte for byte the decoded picture.
+
 **Under Linux** (DevKit, 2026-12-01) the units decode the same test clip to the same frame memory,
 byte for byte, as Sony's decoder under the Vita OS. The comparison was taken live: an app driving
 `sceAvcdecDecode` step by step and a kernel plugin copying the block, the ring and the work memory
