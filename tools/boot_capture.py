@@ -108,7 +108,7 @@ def full_secure_machine(parser, firmware, model='devkit'):
                 for name, path in files.items()}
     if any(',' in path for path in resolved.values()):
         parser.error('firmware paths must not contain commas')
-    machine = 'psp2-' + model if model in ('pch1000', 'pch2000') else 'psp2'
+    machine = 'psp2-' + model if model in ('pch1000', 'pch2000', 'vte1000') else 'psp2'
     return machine + ',' + ','.join(f'{name}={path}' for name, path in resolved.items())
 
 
@@ -374,9 +374,10 @@ def main():
                         help='NSKBL image override (default: FIRMWARE/SLB2_dec/nsbl.bin)')
     parser.add_argument('--machine',
                         help='QEMU machine override (default: full secure machine from FIRMWARE)')
-    parser.add_argument('--model', choices=['devkit', 'pch1000', 'pch2000'], default='devkit',
+    parser.add_argument('--model', choices=['devkit', 'pch1000', 'pch2000', 'vte1000'],
+                        default='devkit',
                         help='hardware profile, including RAM/identity; use retail firmware for '
-                             'pch1000 (OLED) and pch2000 (LCD)')
+                             'pch1000 (OLED), pch2000 (LCD) and vte1000 (the PS TV, HDMI)')
     parser.add_argument('--qemu', type=Path,
                         help='qemu-system-arm executable (default: QEMU or local build)')
     parser.add_argument('--msif', type=Path,
@@ -560,7 +561,7 @@ def main():
     firmware = firmware.expanduser().resolve()
     machine_base = explicit_machine or full_secure_machine(parser, firmware, args.model)
     # The retail models share their QAF set-up and identity.
-    is_retail = machine_base.split(',')[0] in ('psp2-pch1000', 'psp2-pch2000')
+    is_retail = machine_base.split(',')[0] in ('psp2-pch1000', 'psp2-pch2000', 'psp2-vte1000')
     qemu_path = require_file(parser,
         args.qemu or os.environ.get('QEMU', root / 'qemu/build/qemu-system-arm'),
         'QEMU executable', 'use --qemu or build qemu-system-arm')
