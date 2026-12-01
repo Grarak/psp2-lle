@@ -76,6 +76,10 @@ run.
       .venv/bin/python tools/prepare_enso.py --firmware "$FW_ROOT" --emmc build/emmc.img \
           --enso-vpk enso_ex.vpk --tai-dir TAI_DIR --unsafe-homebrew --out build/enso
 
+  For the PS TV machine (`--model vte1000`) add `--model dolce`: like Ensō's installer on a PS TV,
+  it writes `psp2config_dolce`'s modules to `ur0:tai/boot_config.txt`, which Ensō boots instead of
+  the console's own script.
+
 - **host0: and launching.** `--host0 DIR` serves `DIR` as `host0:` through
   [psp2-tooling](https://github.com/Grarak/psp2-tooling)'s Target Manager stand-in, and
   `--launch host0:/app/eboot.bin` or `--launch TITLEID` starts an application. While a run is up,

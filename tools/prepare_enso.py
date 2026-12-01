@@ -32,6 +32,9 @@ CONFIG_PROFILES = {
         ('retail-3.65', 'f6ebd7b2cf4136814d3db27ca539b1d751ea555ee0a4d5570e6f91c5c73e006f'),
     'cd410eb86daf5fb61f96c8c11a2c8ec050ac95261a40ea7426b8d354b3d82b1a':
         ('retail-3.60', '3bcc0338a5464ce057f71bb62e0df7eba0838f03cdd4d5915b1f3855aaa7750c'),
+    # psp2config_dolce, the PS TV's script
+    'cdd831a400a38bfe10200944b5c175f148246d57c89402f8ba897e5d281778ef':
+        ('retail-3.60', '39394d2f181b4bb3482b35b151953861a7be13361073eb766dc637fc1ce87f0b'),
 }
 # The release each profile boots with: the VPK, its tag commit, the NSBL its boot payload's
 # addresses come from, whether it installs os0 loader files, and the firmware's version (the
@@ -162,8 +165,11 @@ def install_ur0(image, partition, stage, data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--firmware', type=Path, required=True)
+    parser.add_argument('--model', choices=('vita', 'dolce'), default='vita',
+                        help="the console's boot script, as Enso's installer picks it: "
+                             'psp2config_dolce for a PS TV')
     parser.add_argument('--boot-config-elf', type=Path,
-                        help='existing decrypted psp2config_vita ELF; its segment and '
+                        help="existing decrypted psp2config ELF of --model; its segment and "
                              'original firmware SELF must match the pinned profile')
     parser.add_argument('--emmc', type=Path, required=True, help='base image, read only')
     parser.add_argument('--enso-vpk', type=Path, required=True, help='official Enso release VPK: ex v5.0 for 3.65, v1.1 for retail 3.60')
@@ -188,9 +194,9 @@ def main():
     try:
         segment = (config_segment_from_elf(args.boot_config_elf.read_bytes())
                    if args.boot_config_elf else
-                   (firmware / 'fs_dec/os0/psp2config_vita.skprx.seg00').read_bytes())
+                   (firmware / f'fs_dec/os0/psp2config_{args.model}.skprx.seg00').read_bytes())
         profile = firmware_profile(sha256(segment),
-            sha256((firmware / 'fs/os0/psp2config_vita.skprx').read_bytes()),
+            sha256((firmware / f'fs/os0/psp2config_{args.model}.skprx').read_bytes()),
             sha256((firmware / 'SLB2_dec/nsbl.bin').read_bytes()))
     except (OSError, ValueError) as error:
         parser.error(str(error))
@@ -252,8 +258,8 @@ def main():
     with zipfile.ZipFile(args.enso_vpk) as archive:
         payload = archive.read('fat.bin')
         with PyFatFS(str(image), offset=os0['offset'], preserve_case=True) as filesystem:
-            saved = filesystem.readbytes('/psp2config_vita.skprx')
-            if saved != (firmware / 'fs/os0/psp2config_vita.skprx').read_bytes():
+            saved = filesystem.readbytes(f'/psp2config_{args.model}.skprx')
+            if saved != (firmware / f'fs/os0/psp2config_{args.model}.skprx').read_bytes():
                 raise ValueError('base image boot config does not match original firmware')
             if filesystem.exists('/ex') or filesystem.exists('/e2x_ckldr.skprx'):
                 raise ValueError('base image already contains Enso files')
@@ -271,7 +277,7 @@ def main():
     install_boot_area(image, header, os0, payload)
     manifest = {
         'version': 1, 'mode': 'enso-ex' if enso['os0_files'] else 'enso', 'firmware': str(firmware), 'base_emmc': str(original),
-        'firmware_profile': profile, 'config_segment_sha256': sha256(segment),
+        'firmware_profile': profile, 'model': args.model, 'config_segment_sha256': sha256(segment),
         'boot_config_elf': str(args.boot_config_elf.resolve()) if args.boot_config_elf else None,
         'enso_release': enso['release'], 'enso_revision': enso['revision'], 'vpk_sha256': enso['vpk'],
         'original_config_sha256': sha256(saved), 'boot_config_sha256': sha256(config),
