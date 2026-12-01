@@ -187,6 +187,24 @@ Mode 3 is a suspend: both state words go to 5 (the player suspends the VIP right
 it and waits for 5 and 5). Mode 4 resumes: Sony first copies back the areas it saved, then waits
 for both states to read 1 or both 2. On the DevKit under Linux both take well under a second.
 
+**Decoding an access unit** (`SceCodecEngineWrapper`, 3.65, the VIP's family of its per-codec
+tables at 0x81017CC4 and 0x81017D34; `SceAvcodec`'s `sceAvcdecDecodeAu` reaches it through the
+wrapper's export 0xB420ABAC):
+
+- The units take H.264 as an MPEG-2 PES stream. Each access unit goes in behind a 32-byte PES
+  header (00 00 01 E0, packet length 0, flags 0x85, PTS/DTS flags 0x80 or 0xC0, header length
+  0x16, the PTS and DTS in PES form, 0xFF stuffing), the two as one gather list.
+- The bitstream is a ring in the decoder instance's own memory (the second of the three regions
+  each instance gets). The ARM asks the library for the stream's write position, copies the
+  header and the unit there (wrapping at the ring's end) and publishes the new position.
+- The library's words live in the block: +0xBF000 (cleared at start), the lock words at +0xC3500,
+  the state words at +0xC3580, the configuration at +0xC3800, and two stream areas, +0xC4000 and
+  +0xC8000, used in turn. In a stream area +4 and +8 are the ring's start and size and +0x14 the
+  write position, all as unit addresses (the library adds a fixed offset to reach them); +0x704 to
+  +0x71C are the output queue's base, size, write and read words, +0x718 its lock bits.
+- After the submission the ARM sleeps on the VIP's event flag (bits 0x3B04, set from the units'
+  interrupts) and then reads the decoded pictures off the output queue.
+
 **The processing units.** Both leave reset at address 0; the reset code reads `ID` bits 16–17
 and jumps through a table at 0x200 to PU0 (0x804438) or PU1 (0x8248B8). Each has private local
 memory at 0x200000 (8 KB of code, data from 0x202000, stack at 0x202400) that a local DMA fills
