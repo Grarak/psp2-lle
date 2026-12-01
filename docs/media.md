@@ -151,7 +151,10 @@ first). For a decode the ES buffer goes by its physical address (the wrapper cle
 cache) and the PCM to a bounce area in scratch memory just below the block (0x1F85E800 for MP3,
 0x1F85DC00 for AAC), copied out after; the kernel puts its own sizes in words 2 and 4 whatever the
 caller passed: MP3 0x5A1 and 0x1200, AAC 0x700 and 0x1000. Decode's other arguments are 1, 0 and
-1 (frames, and blocks); the reply's result is the slot's word 6, 0 on success. The decoder's
+1 (frames, and blocks); the reply's result is the slot's word 6, 0 on success. Create's second
+argument is the word 0x1F7's reply filled in (`SceCodecEngineWrapperForDriver_6A1184EA(0)`);
+with 0 there the firmware answers 0x807F0008. During these decodes Venezia's clock
+(ScePervasiveBaseClk +0x20) read 1, 41 MHz. The decoder's
 memory is a 0x1F2 kind 1 request (0xD0A45700, in the 2 MiB heap seen through the public window);
 `sceAudiodecTermLibrary` sends no codec request, only the memory's 0x1F3. Sony's MP3 output
 matched ffmpeg's to one least significant bit (10 s, 192 kbps); its AAC-LC differs from
@@ -161,7 +164,9 @@ ffmpeg's by a mean of 22 against an RMS of 987, two decoders' rounding.
 {key, base, size}: 0x1000 at 0x40A00000 (2 MiB), 0x3000 at 0x20000000 (128 MiB of CDRAM),
 0x1000000 at 0x40960000, 0x1000001 at 0x40958000, 0x2001000 at 0x40810800, 0xFFFFFFFE at
 0x40957000 and 0xFFFFFFFF at 0x4E0000 (MPE-internal). All but the CDRAM heap lie in the 4 MiB
-from 0x40800000, which is why the image has to be loaded there.
+from 0x40800000, which is why the image has to be loaded there. The CDRAM heap may shrink and move
+within CDRAM, but not out of it: pointed at main memory, the cores never get past the boot
+word's 1.
 
 **Memory.** Command 0x1F2 kind 1 allocates from a heap looked up by key in a table of {key,
 base, size}: key 0x1000 is 2 MB at physical 0x40A00000, key 0x3000 128 MB at 0x20000000 (CDRAM),
