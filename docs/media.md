@@ -153,6 +153,26 @@ configuration words (the test-and-set lock addresses 0xE3108004, 0xE310A004 and 
 them), release ScePervasiveReset +0x34, then poll every millisecond, without a timeout, until
 the two processing units' state words at +0xC3580 and +0xC35A0 both read 1 or both read 2.
 
+**The power-on in detail** (`FUN_8100d184`): gate +0x34 on, ScePervasiveReset +0x180 released
+through SMC 0x111 (only the secure world writes it; the normal world reads it as 0), then
+ScePervasive2 +0x100 = the block's physical address (the units' window at 0x800000, read back
+whole), +0x110 or +0x114 = a decoder instance's memory (CDRAM or main memory) and +0x118 or
++0x11C = 0, +0xF68 = +0xF6C = 0, +0x120 = +0xF70 = 0x1D000000, +0x200 = 0x1D001100, +0x204–+0x210
+= sysmem region 1's start, region 9's start and end (the block at its top), region 1's end,
+and last the clock, BaseClk +0x30 (1–6 for 41, 55, 83, 111, 166, 222 MHz). For 166 MHz and up
+ScePower first raises voltage domain 3 (Venezia and the VIP) through Syscon's CtrlVoltage.
+
+**The media bus.** Venezia and the VIP sit on bus 1 of SMC 0x110 (the GPU is bus 0). In the Vita
+OS, Venezia's start brings it up at boot, so the VIP's power-on never does. While it is down,
+ScePervasive2 +0x100–+0x210 ignore writes and read 0 (+0xF70 does not), and the units never
+start: a payload that takes over through a power change must issue SMC 0x110(1, 1) first (DevKit,
+Linux 2026-12-01). The secure world's sequence for it, from a QEMU trace of 3.65's boot: resets
++0x34, +0x180, +0x30 and +0x17C set and gates +0x34 and +0x30 cleared; BaseClk +0x30 and +0x20 =
+1; gate +0x34 = 1, gate +0x30 = 1, then 3; Misc +0x38 = 0, +0x58 = 1, +0xC0 = 4; gate +0x34 = 0,
+gate +0x30 = 2, then 0; resets +0x180 and +0x17C released. Venezia's start follows: BaseClk +0x20
+= 5, gate +0x30 = 1, ScePervasive2 +0xE08 = 0xFFFF0000 and +0xE44 = 1, the windows, and its
+reset released. The VIP starts without +0xE08 and +0xE44 and with Venezia held in reset.
+
 **The processing units.** Both leave reset at address 0; the reset code reads `ID` bits 16–17
 and jumps through a table at 0x200 to PU0 (0x804438) or PU1 (0x8248B8). Each has private local
 memory at 0x200000 (8 KB of code, data from 0x202000, stack at 0x202400) that a local DMA fills
