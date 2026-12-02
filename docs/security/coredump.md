@@ -65,7 +65,7 @@ KERNEL_INFO, whose descriptor (after 12 bytes) is a second ELF core:
 | note 0x1000 | firmware version, a page-table base, 48 bytes of wrapped key material |
 | note 0x1001 | the physical addresses of the pages in the second LOAD |
 | note 0x1100 | the last 4 KiB of the TTY, in plain text |
-| note 0x1200 | the crash report, in plain text (below) |
+| note 0x1200 | the crash report, unencrypted 32-bit words, not text (below) |
 | LOAD, 36 MiB | physical memory from 0x40200000 |
 | LOAD | the pages note 0x1001 lists |
 
@@ -75,7 +75,8 @@ enough to place a fault**: the three hash words the TTY's `*** Kernel DABT Excep
 <...>` line prints, then up to twenty return addresses found on the faulting stack, each as the
 stack address that held it, the address, and the module's fingerprint and base (the fingerprint
 is a word found in the module's decrypted ELF, which names the module); then r0-r12, sp, lr, pc,
-the status registers with DFSR and DFAR, and one module by name with its fingerprint and base
+the status registers with DFSR and DFAR (a second report: DFAR equal to the r3 the faulting
+`ldr r3, [r3]` used), and one module by name with its fingerprint and base
 (the module whose system call the thread was in, in the one report read).
 
 Outside development mode, after writing the file, SceShell shows "Saved Core File" with the path
