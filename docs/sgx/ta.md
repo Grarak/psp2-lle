@@ -118,6 +118,11 @@ into the vertex's data after 1/w [dk: renders-h, ta-rules].
   triangle pieces on to be shaded and took 24% longer (20.9 against 16.9 ms) than the same
   pass with the ISP's mask cleared outside the viewport, for pixels that were never stored
   ([isp.md](isp.md)) [dk: pipe-use].
+- **A zero viewport stops the TA**: draws of tessellated points and triangles, every vertex at
+  (−4, −4, 0, 1), with the viewport's x and y scales 0 (a guard band of 0) and a 0x0 scissor,
+  stopped the GPU at the next scene's PIM clear (MASTER_VDM_PIM_STATUS, 0x4360, bit 0 never
+  set), whatever the vertex program stored, its task size or its lock. The same draws with a
+  1x1 viewport and scissor ran. Which of the two stops it is open [dk: gap8-gap10].
 - **w at or below WCLAMP (word 20) is clamped**: such a vertex gets 1/w = 100000 at 1e-5.
 - **User clip planes** come from the vertex program's outputs (OUTSELECTS' clip mode) [hdr].
   They feed the clipper lockup ([below](#the-clipper-lockup)).
