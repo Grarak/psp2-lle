@@ -232,6 +232,14 @@ Everything below was measured on the DevKit with event programs of our own
   the event's bit out of MASTER_EVENT_PDS_ENABLE and the event polled in EVENT_STATUS, the same
   renders ended [dk: android-ptla]. An event a task polls for must not be one that starts the
   event program.
+- **The host's kick is such an event too.** A run that takes the jobs the CPU published, with a
+  flag the CPU reads to decide whether to kick, has a window where both act: the run clears the
+  flag, reads the job count again and sees a new job, while the CPU, having published that
+  job, reads the flag clear and kicks. The kick's start then waits for the run's end, core 0's
+  PDS clock reads busy, and the next job's poll for idle cores ran out (0x880) after some 6000
+  and 17000 jobs. A run that finds a job after clearing the flag must end and leave the job to
+  the CPU, which kicks under its own lock when the flag is still clear: that path was taken at
+  least 11 times in about 104000 jobs with no stop [dk: android-kick].
 - **Do not wait for a render inside a task.** A driver whose job code polled for the 3D on core
   0's USSE saw the wait run out at 275 ms while cores 1-3 had finished, and core 0 finished a few
   milliseconds after the poll gave up [dk: linux-sgx]. That the poll took the pipe
