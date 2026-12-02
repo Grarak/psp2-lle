@@ -96,6 +96,11 @@ register 0xFF ([usse-instructions.md](usse-instructions.md)).
   converted one lower in every pixel, at any viewport offset, while the same values over a
   two-triangle 16x16 strip converted exactly; raising the value by 2^-14 of itself before the
   conversion gave the right integer in every pixel [dk: android-lod-varying].
+- **A coordinate's last thousandths are not resolved**: over a 64x64 quad whose value runs from
+  1.50001 at one corner through 1.5 at the other two to 1.49999 (dEQP's layer-rounding quad),
+  floor(value + 0.5) in the program came out 1 over the whole triangle above the diagonal
+  (its corners 1.5 and 1.50001 kept to 16 bits), and as a 2D array read's layer it changed
+  up to 7 pixels off the diagonal, against an exact boundary on it [dk: gap7 lrnd].
 
 ## Texture reads
 
