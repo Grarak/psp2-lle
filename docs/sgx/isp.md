@@ -377,6 +377,12 @@ Sony's shell depth (0x025440E8) is D16 with EXTERNALZBUFFER and 30 tiles a row.
 - **Each core counts the samples that pass at its ISP_VISREGBASE (0x04C0 in its bank) + 4 ×
   index**; the counts carry from one render to the next (a query's passing draw in the first
   of two renders, or in the second, both read as visible) [dk: android-occlusion].
+- **A draw whose program can discard loses one tile's count, under libgxm too.** A full-target
+  quad through a program with a kill that never fires counted 64512 of 65536 samples at 256x256
+  (one 32x32 tile short, on a different core in each render; VISBOOL still 1 on every core) and
+  0 at 16x16, a single tile; the same quad through a program without a kill counted every
+  sample [dk: visq-live]. libgxm's earlier left-half-killed count, 31744, is the same 32768 less
+  one tile.
 
 ## The 3D kick and its end
 
