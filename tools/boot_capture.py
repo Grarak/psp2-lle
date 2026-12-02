@@ -382,6 +382,9 @@ def main():
                         help='qemu-system-arm executable (default: QEMU or local build)')
     parser.add_argument('--msif', type=Path,
                         help='optional memory-card image (default: MSIF)')
+    parser.add_argument('--gamecard', type=Path,
+                        help='an SD card in the game card slot, as an SD2Vita adapter holds one '
+                             '(raw or .qcow2; default: GAMECARD)')
     parser.add_argument('--bt-hci', metavar='PATH',
                         help='give the WLAN/BT module\'s Bluetooth function a radio: H4 over this '
                              'Unix socket')
@@ -595,6 +598,14 @@ def main():
         # runs to compare can start from the same card contents.
         msif_format = 'qcow2' if str(msif).endswith('.qcow2') else 'raw'
         msif_drive = ['-drive', f'if=sd,index=2,format={msif_format},file=' + str(msif)]
+    gamecard = args.gamecard or (Path(os.environ['GAMECARD']) if os.environ.get('GAMECARD') else None)
+    if gamecard:
+        gamecard = gamecard if gamecard.is_absolute() else root / gamecard
+        gamecard = require_file(parser, gamecard, 'game card slot SD image', 'use --gamecard')
+        if ',' in str(gamecard):
+            parser.error('the game card slot image path must not contain commas')
+        gamecard_format = 'qcow2' if str(gamecard).endswith('.qcow2') else 'raw'
+        msif_drive += ['-drive', f'if=sd,index=1,format={gamecard_format},file={gamecard}']
     cp_emmc = args.cp_emmc or (Path(os.environ['CP_EMMC']) if os.environ.get('CP_EMMC') else None)
     if cp_emmc:
         cp_emmc = cp_emmc if cp_emmc.is_absolute() else root / cp_emmc
