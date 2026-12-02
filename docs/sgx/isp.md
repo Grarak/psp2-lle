@@ -67,7 +67,9 @@ ISP B's contents were not decoded [open].
 - **Depth feedback:** the program writes the depth (`depthf`); nothing is rejected before the
   program has run, and every layer of overdraw is shaded. A W-buffered pass whose programs wrote
   their depth took 36-42 ms of 3D; with the depth from the TA's WBUFFEN and no feedback, 13 ms
-  [dk: wbuffen-game].
+  [dk: wbuffen-game]. **A fed-back depth is clamped below 0, not above 1**: depths under 0
+  compared equal as 0, depths over 1 compared and were stored above 1 in 16-bit, 24-bit and
+  F32 buffers, so the program clamps it to 1 itself [dk: android-fragdepth].
 - **Mask update:** the draw changes the per-sample mask instead of the colour (below).
 
 Avoiding the kill helps less than avoiding the feedback: full-screen alpha-tested overlays

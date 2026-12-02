@@ -372,6 +372,9 @@ unsigned bytes [dk: usse, usse-sop, sop2-product].
   [dk: console-runs].
 - **A depth write (`depthf`) sends the feedback and ends the phase**: a program that tested its
   alpha, wrote its depth, and only then killed never killed anything [dk: wbuffen-game].
+- **A discard with a depth write is the `depthf` itself, predicated**: Sony's compiler sets
+  its pass predicate as ATST8's (`p1 depthf r0`, `fb300400f0000000`, SPRED in `hi` 10:9) and
+  emits no kill [sdk: psp2cgc].
 - What the ISP must make of such a program: [isp.md](isp.md).
 
 ## Scheduling bits
