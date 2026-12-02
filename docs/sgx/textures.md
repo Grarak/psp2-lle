@@ -197,9 +197,11 @@ Every uncompressed format under all eight swizzles, by its channel count [dk: hw
 ### Compressed and YUV formats
 
 Every sample of the survey fits these rules [dk: hwtex]:
-- **Block order**: SWIZZLED Morton over the block grid, y in the low bit. **LINEAR**: texel
-  i = y · stride + x (stride the width rounded up to 8) is texel i % 16 of block i / 16, row by
-  row inside the block, for 8- and 16-byte blocks alike.
+- **Block order**: SWIZZLED Morton over the block grid, y in the low bit, each block's bytes
+  in their own order, for 8- and 16-byte blocks alike: every BC1-BC5 texel of 64x64 textures,
+  the edge modes among them, matched a CPU decode by the rules below [dk: gap2 gltest bc].
+  **LINEAR**: texel i = y · stride + x (stride the width rounded up to 8) is texel i % 16 of
+  block i / 16, row by row inside the block, for 8- and 16-byte blocks alike.
 - **BC1-BC5**: endpoints 565 bit-replicated; with c0 > c1 colours 2 and 3 are (2a + b + 1) / 3
   and (a + 2b + 1) / 3, otherwise (a + b + 1) / 2 and black with alpha 0 (BC2 and BC3 follow the
   same rule and keep the alpha block's value); alpha blocks (n·a0 + (d − n)·a1 + d / 2) / d with
