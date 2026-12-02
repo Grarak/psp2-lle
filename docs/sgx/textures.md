@@ -71,8 +71,10 @@ textures again at bind time, so control words written directly reach the hardwar
   and 42 at 4, U8 faces 21 apart at 4 (level 0 of every face). The 8-texel cube laid out in 2 KiB
   slots read zeros for the second face [dk: android-cubes]. The PowerVR driver has the same
   rule: slots above 8 texels for uncompressed texels, above 16 for PVRTC (sgxdefs.h
-  `EURASIA_TAG_CUBEMAP_NO_ALIGN_SIZE`); 4-byte texels at 8 and under and the PVRTC limit were
-  not run here. Such faces of 1- and 2-byte texels do not start on words.
+  `EURASIA_TAG_CUBEMAP_NO_ALIGN_SIZE`). PVRT cubes follow it: faces touching at 8 and 16
+  texels, 2 KiB slots at 32, 2bpp and 4bpp, each face its chain of PVRT levels (below)
+  [dk: gap3 gltest pvrtc]; 4-byte texels at 8 and under were not run here. Such faces of 1-
+  and 2-byte texels do not start on words.
 - **ETC1 and U8 cubes place their faces the same way**: an ETC1 face its blocks in SWIZZLED order.
   Without mipmaps the faces touch (16 to 512 texels a side); with them, 2 KiB slots (64 and 128 a
   side). Checked by drawing every face of random cubes against copies of the same cubes as U8888
@@ -216,6 +218,16 @@ Every sample of the survey fits these rules [dk: hwtex]:
   transparent black; 2bpp PVRT-II has no palette; only ABGR and 1BGR swizzles exist. LINEAR PVRT,
   which Sony does not list, decodes every texel as if it were a block from 8-byte words in rows of
   the width.
+- **A SWIZZLED PVRT level is its blocks in Morton order, y in the low bit** (PVRTC1's own order),
+  **and goes down to one block**: 4x4 texels at 4bpp, 8x4 at 2bpp. The next level starts after
+  that one block, where OpenGL's IMG_texture_compression_pvrtc pads every level to 2x2 blocks:
+  a level one block high or wide is its blocks in a row, without the padding. These are the
+  PowerVR driver's level sizes (`GetCompressedMipMapOffset`; its upload drops the padding).
+  With the padded sizes, levels past 4x4 (8x4) and every one-block-high or -wide level read
+  wrong. A model of the unit's reads (this order, these sizes, the cube rule above) predicted
+  14 textures' counts of right texels exactly. Laid out so, every texel of every level was
+  right: 2bpp and 4bpp, square, 4:1 and 64:1 either way, cubes of 8 to 32 [dk: gap3 gltest
+  pvrtc].
 - **YUV**: limited range in 9-bit fixed point, each channel clamp((596 (Y − 16) + u (U − 128) +
   v (V − 128) + k) >> 9, 0, 255), alpha 1:
 
