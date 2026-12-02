@@ -304,7 +304,9 @@ unsigned bytes [dk: usse, usse-sop, sop2-product].
   no store before it stops the GPU**: a pixel program of the fence and its colour alone faulted
   in the data cache every run, the same program with a store first or without the fence ran
   ([hangs.md](hangs.md)) [dk: android-mrt-fence, mk-probe]. A program whose store a branch
-  skips in half the pixels, the fence after it, ran right [dk: android-mrt-fence].
+  skips in half the pixels, the fence after it, ran right [dk: android-mrt-fence]. A vertex task
+  whose instances all branched past the stores, the fence at the program's end, faulted the
+  data cache on pipes that had stored nothing since the GPU's reset [dk: android-vk-fence].
 - **A pixel program can write its own target**: `sta32` of each pixel's words at base + y ×
   stride + x × bytes (the pixel from the position iterator, its centre truncated), after the
   discard phase and fenced before the end, stored every pixel right, one and two words a
