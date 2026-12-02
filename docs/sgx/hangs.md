@@ -104,6 +104,16 @@ SceGpuEs4CoreDump's report of a fault names the stage and the requestor, for exa
 Its tables also name the requestor bits and sub-units of BIF_INT_STAT ([memory.md](memory.md))
 [dk: mmu-requestors].
 
+### A long job is not a hang
+
+A job past a driver's timeout can be work still running. The 3D spreads a render's tiles over
+the cores, so a small target is one core's: a 16x16 target whose every pixel loops over 32768
+loads and stores ran on core 0 alone, which issued 2.4 million memory writes in its 3 s against
+128 on the other three. Its list stood at the PDS cache invalidate (PDS_CACHE_STATUS still
+missing CSC and DSC1) the whole time, with no BIF fault. The same loop over 8192 texels a pixel
+ended in 2.55 s, right; one invocation of it alone takes 0.26 s. Read the cores' memory-write
+counters (EMU_MEM_WRITE, 0x0EBC) twice before calling such a stop a lockup [dk: gap3-iloop].
+
 ### Finding the draw
 
 A replay of the recorded frame on the DevKit stops in the same state when the stop belongs to
