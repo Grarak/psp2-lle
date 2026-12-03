@@ -324,11 +324,11 @@ Sony's shell depth (0x025440E8) is D16 with EXTERNALZBUFFER and 30 tiles a row.
 - **At pixel rate INSTANCEVALIDMASK is the pixel's covered samples**: 15 inside a 4x triangle;
   on a pixel two triangles split, 12 for one and 3 for the other, and a per-sample run of
   either triangle alone reads its own two samples' bits [dk: android-sample-id].
-- **A per-sample run into the PBE loses samples where two objects share a pixel.** dEQP's
-  per-sample programs fail only on the pixels a strip's diagonal splits, a different count each
-  run (30, 30, 27 of 64), more for longer programs; a short program on the same split reads
-  every sample right; the PHAS's per-instance mode loses more. The same programs storing each
-  sample themselves (a multisampled texture) pass [dk: android-sample-id].
+- **A per-sample run into the PBE keeps every sample where two objects share a pixel** once its
+  invalid instances skip every write ([usse.md](usse.md#skipinv)). The samples lost on the
+  pixels a strip's diagonal splits (a different count each run, 17-48 of 64, more for longer
+  programs) were invalid instances writing other instances' registers; with the bit on every
+  instruction none were lost in nine runs [dk: android-sample-id, 2026-12-03].
 - **A 4x render stored by plain emits** (the 1x end of tile: one LINEAR emit a 16x16 task,
   TILERELATIVE, sizes and clip in samples) **stores a quarter of each pixel tile**: a 32x32
   texel block at the pixel tile's place counted in samples x 1 (tile (1, 0) at texel 32, not
