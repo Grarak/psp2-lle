@@ -119,6 +119,15 @@ branch), the invalid instances loaded through a register holding only the packed
 the four cores faulted at page 0 (data cache requestor, bit 10) and the job never ended; the same
 bit on both, every case was right [dk: Linux psp2sgx unitest uni1-uni8, 2026-11-26].
 
+**In a per-sample run an invalid instance must skip every instruction that writes a register.**
+An invalid instance there has no registers of its own: a program that cleared the bit on a
+derivative's sources (Sony's placement, above), or on IMA32 (whose bit 55 is SKIPINV too), wrote
+into other instances' temporaries, and their later store went to the value found there. The
+GPU stopped on data-cache faults at page 0, a float constant of the program, or another page, in
+anything from one run in three to every run. With the bit on every instruction, no run stopped in
+45 [dk: Linux psp2sgx gltest msl:d and msl:s, dEQP sample_qualifier, 2026-12-03]. A derivative
+beside an uncovered sample then reads that instance's stale value.
+
 ### Task sizing and partitions
 
 - The DMS words decide how many tasks fit ([pds.md](pds.md)).
