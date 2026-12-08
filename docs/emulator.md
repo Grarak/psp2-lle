@@ -5,7 +5,7 @@ the machine's properties. The hardware itself is described in the other document
 
 ## What runs
 
-The machine boots a decrypted 3.65 firmware tree unmodified, on four Cortex-A9 cores:
+The machine boots a decrypted 3.60 or 3.65 firmware tree unmodified, on four Cortex-A9 cores:
 
 - Second Loader's hand-off and Sony's ARM secure kernel boot loader (SKBL) from its reset
   vector, with its own secure monitor;
@@ -17,12 +17,12 @@ The machine boots a decrypted 3.65 firmware tree unmodified, on four Cortex-A9 c
   machine;
 - on a DevKit with its CP board, the board's own boot loaders and Linux on a fifth ARM core.
 
-Three machine types exist: `psp2`, the DevKit (1 GiB, the 512 MiB LPDDR2SUB, Tool identity),
-`psp2-pch1000`, the retail PCH-1000 (512 MiB, retail identity), and `psp2-pch2000`, the retail
-PCH-2000: the PCH-1000 with hardware information 0x00805038 (USS-1001) and hardware information
-2 = 7, an LCD on SPI2 that answers SceLcd's identification, and its backlight on I2C bus 1. The
-firmware then loads SceLcd instead of SceOled; the picture shows while the panel is on and the
-backlight lit.
+Four machine types exist: `psp2`, the DevKit (1 GiB, the 512 MiB LPDDR2SUB, Tool identity),
+`psp2-pch1000`, the retail PCH-1000 (512 MiB, retail identity), `psp2-pch2000`, the retail
+PCH-2000 (hardware information 0x00805038 / USS-1001, hardware information 2 = 7, an LCD on SPI2
+that answers SceLcd's identification, and its backlight on I2C bus 1 so the firmware loads SceLcd
+instead of SceOled), and `psp2-vte1000`, the PlayStation TV (HDMI head as display 0, Dolce
+identity).
 
 ## Devices
 
