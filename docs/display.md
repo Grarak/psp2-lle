@@ -66,7 +66,7 @@ Each block is mapped as 4 KiB of uncached device memory.
 | +0x14 | written 0 with plane a's mode |
 | +0x18 | plane b's bank select |
 | +0x1C | written 0 with plane b's mode |
-| +0x20 | merge mode (`ksceIftuSetMergeSetting`; 0x80 is written as 0). The developer wiki: bit 0 subtractive, bit 1 additive |
+| +0x20 | merge mode (`ksceIftuSetMergeSetting`; 0x80 is written as 0). Silicon-verified on DevKit: 0 = straight/coverage alpha (`B * a + A * (1 - a)`), 2 = premultiplied Porter-Duff (`B + A * (1 - a)`), 4 = additive weighted by constant alpha (`(A + B) * a`) |
 
 ### Plane registers
 
@@ -77,9 +77,9 @@ Each block is mapped as 4 KiB of uncached device memory.
 | +0x50 | update trigger: 3 latches a new frame at the next vertical blank; 0 in the interrupt handler and on disable |
 | +0x58 | interrupt enable, always 0x108 |
 | +0x80, +0x84, +0x88 | background colour components, 10-bit each |
-| +0x8C | alpha, 0–0xFF (0 when the alpha is 0x100) |
+| +0x8C | constant plane alpha, 0–0xFF (used when +0xA0 = 0; written 0 when `alpha == 0x100`) |
 | +0x90 | IFTU2 field mode |
-| +0xA0 | 1 = opaque, blending bypassed |
+| +0xA0 | alpha source select (silicon-verified on DevKit): 1 (`alpha == 0x100`) = use per-pixel framebuffer alpha from plane b; 0 (`alpha <= 0xFF`) = use constant alpha from +0x8C |
 | +0x100 | colour space conversion control, bit 0 enables |
 | +0x104–+0x12C | CSC matrix 2: two post-adds and a 3 × 3 matrix |
 | +0x130–+0x168 | CSC matrix 1: two post-adds, a 3 × 3 matrix and four clamps |
@@ -101,8 +101,9 @@ Each block is mapped as 4 KiB of uncached device memory.
 | +0xA0 | output pixel format |
 | +0xA4, +0xA8 | output width, height |
 | +0xB4, +0xB8 | destination row padding (IFTU2): bytes past the data at the end of each row, plane 0 and the chroma planes. `ksceIftuCsc` writes (width >> 1) & 0xF to +0xB8, so its 4:2:0 chroma rows are a multiple of 16 bytes: a 432-wide picture's are 224 apart, not 216 [dk: omx5] |
-| +0xC0, +0xC4 | horizontal and vertical inverse scale, 16.16 (0x10000 = 1:1) |
-| +0xC8, +0xCC, +0xD0, +0xD4 | destination x, y, width, height |
+| +0xC0, +0xC4 | horizontal and vertical inverse scale, 16.16 (`src / dst`; 0x10000 = 1:1) |
+| +0xC8, +0xCC | destination x, y offset inside the output raster (integer pixels); active output width/height come from cropped source size divided by +0xC0/+0xC4 |
+| +0xD0, +0xD4 | initial source x, y sub-pixel sampling phase/offset (0 for integer placements) |
 
 **Pixel formats:** 0x01 BGR565, 0x02 RGB565, 0x04 BGRA5551, 0x08 RGBA5551, 0x10 BGRX8888, 0x20
 RGBX8888, 0x40 BGRA1010102, 0x80 RGBA1010102, 0x100 BGRP, 0x1000 RGBX8888_MULT, 0x2000
@@ -123,11 +124,17 @@ differs it sets a deferred-reload flag and writes 3 to +0x50; the interrupt hand
 the bank. The plane interrupt handler acknowledges (+0x50 = 0, +0x40 = 0) and performs that
 deferred reload, and nothing else; no thread waits on it.
 
-**Blending, as SceDisplay uses it.** Alpha is a property of plane b. With merge mode 4 and a blank
-plane b, plane a is weighted by plane b's alpha: SceDisplay fades its boot logo in by stepping the
-alpha from 0 to 0xFF by 3 per vertical blank. With mode 2 and an opaque plane b, the two planes
-add: a blank plane contributes black, so SceShell's surfaces on plane b and Initial Setup's on
-plane a both show over the other plane's blank.
+**Blending (silicon-verified on DevKit IFTU0 & IFTU1).** Alpha is a property of plane b, controlled
+by +0xA0 (alpha source), +0x8C (constant alpha 0–0xFF), and control +0x20 (merge mode):
+
+- **+0xA0 = 1 (`alpha == 0x100`), per-pixel framebuffer alpha:**
+  - `merge = 2`: premultiplied Porter-Duff `B + A × (1 − Ba)`. A blank plane b outputs `(0, 0, 0, A=0)`, so plane a passes through unchanged. SceAppMgr/SceShell use this to composite translucent UI surfaces on plane b over plane a.
+  - `merge = 0`: straight (coverage) alpha `B × Ba + A × (1 − Ba)`.
+- **+0xA0 = 0 (`alpha <= 0xFF`), constant plane alpha from +0x8C:**
+  - `merge = 2`, `+0x8C = 0xFF`: opaque plane b (`B`, replacing plane a regardless of framebuffer alpha).
+  - `merge = 0`: constant cross-fade `B × a + A × (1 − a)` (e.g. `+0x8C = 0x80` gives `0.5 × B + 0.5 × A`).
+  - `merge = 4`: additive weighted by constant alpha `(A + B) × a`. SceDisplay fades its boot logo in on plane a (with plane b blank) by stepping +0x8C from 0 to 0xFF by 3 per vertical blank.
+- **Control +0x04 bit 0 = 0:** plane b bypassed (pure plane a).
 
 **IFTU2.** `ksceIftuCsc` locks a mutex, programs IFTU2's update period, CSC matrices, control,
 background and alpha, the source bank and the destination (+0x2A0–+0x2B8, +0x280–+0x288), writes

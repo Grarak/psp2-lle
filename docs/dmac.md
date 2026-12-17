@@ -107,7 +107,8 @@ A tag is eight words, and the chain ends at a next pointer of 0xFFFFFFFF:
 | 0x04 | random numbers | | |
 | 0x01, 0x02 | AES-ECB encrypt, decrypt | 0x41, 0x42 | DES-ECB encrypt, decrypt |
 | 0x09, 0x0A | AES-CBC encrypt, decrypt | 0x49, 0x4A | DES-CBC encrypt, decrypt |
-| 0x11, 0x12 | AES-CTR encrypt, decrypt | | |
+| 0x11, 0x12 | AES-OFB encrypt, decrypt | 0x19, 0x1A | AES-CFB encrypt, decrypt |
+| 0x21, 0x22 | AES-CTR encrypt, decrypt (LE 128-bit counter; byte-reverse IV for NIST BE CTR) | 0x3B | AES-CMAC |
 | 0x03, 0x0B, 0x13 | SHA-1, SHA-224, SHA-256 | 0x23, 0x2B, 0x33 | HMAC-SHA-1, -224, -256 |
 
 The IV is read from the tag's IV pointer and written back there; the CTR counter advances per
