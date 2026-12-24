@@ -12,6 +12,75 @@ PlayStation TV (`psp2-vte1000`, 512 MiB, HDMI).
 `docs/` describes the hardware and firmware as far as they are known; `docs/emulator.md` lists
 what the machine models and how.
 
+## Screenshots
+
+Captured from unmodified DevKit firmware 3.65 running under the software SGX renderer:
+
+| Boot logo | Initial Setup |
+|---|---|
+| ![PlayStation boot logo](docs/images/boot-logo.png) | ![Initial Setup globe and date picker](docs/images/initial-setup.png) |
+
+| Home screen (LiveArea) | Photos LiveArea card |
+|---|---|
+| ![LiveArea home screen](docs/images/home-screen.png) | ![Photos LiveArea card](docs/images/livearea-photos.png) |
+
+## Features
+
+### Implemented
+
+- **Full OS boot and secure world:** boots decrypted firmware 3.60 and 3.65 unmodified from Second
+  Loader's hand-off and ARM SKBL (with its secure monitor) through the Cmep/F00D secure kernel and
+  secure modules (interpreted MeP-c5 core), NSKBL, kernel, modules, and SceShell to Initial Setup
+  and the LiveArea home screen. Supports suspend/resume and Ensō / taiHEN / HENkaku.
+- **Four console profiles:** DevKit (`psp2`, 1 GiB + 512 MiB LPDDR2SUB, Tool identity), retail
+  PCH-1000 (`psp2-pch1000`, 512 MiB, OLED), retail PCH-2000 (`psp2-pch2000`, 512 MiB, LCD), and
+  PlayStation TV (`psp2-vte1000`, 512 MiB, HDMI head as display 0).
+- **CPU, memory, and SoC:** four Cortex-A9 cores on MTTCG with SCU, GIC, and PL310 L2 controller;
+  SRAM, scratchpads (and alias at 0), CDRAM, main RAM, and LPDDR2SUB; timers, Pervasive
+  clocks/resets/gates, GPIO0–1, I2C0–1, SPI0–2, UART0–6; DMAC0–6 (copy, fill, RNG, AES/DES/SHA/HMAC,
+  tag chains, DMAC5 key ring); Cmep mailbox, reset, keyring, Bigmac/MAIKA, and eMMC crypto.
+- **Graphics and display:** SGX543MP4+ (master and four core banks, microkernel, TA, ISP, SLC) with
+  a software renderer (USSE interpreter, PDS, PBE, BC1–3 and PVRTC textures) and an optional Vulkan
+  back end; IFTU0–2 (including silicon-verified Plane B per-pixel/constant alpha blending and
+  IFTU2 scaling/CSC), DSI0/DSI1, OLED/LCD panel models, and the ADV7533 HDMI bridge.
+- **Storage and titles:** SD hosts (eMMC, game card, WLAN/BT SDIO); Memory Stick PRO controller
+  (`MSIF`) with micro-sequencer, linked DMA, and machine-owned card authentication; NPDRM/PFS
+  installed-title launch with machine-owned RIF signing (`tools/mkrif.py`); `host0:` and debug link
+  through `psp2-tooling`'s Target Manager stand-in.
+- **Audio, input, and capture:** I2S, functional SrcMix mixer, Aclkgen, 48 kHz-paced SPDIF,
+  sample-clocked DMA, and WM1803 codec (headphone jack and headset-mic detection); Syscon (Ernie)
+  HLE with NVS, battery gauge, AC power, RTC/alarms, buttons, and front touch panel; CSI/CIF
+  cameras fed from external YUV 4:2:2 files/FIFOs; UDC2 USB device controllers (HLE host and
+  USB/IP); guest-clock video and audio capture (`boot_capture.py`).
+- **Media processors and DevKit CP board:** Venezia (eight interpreted MeP-c5 cores with IVC2),
+  VIP (two big-endian MeP cores), debug SDIO, and the DevKit CP board running its own boot loaders
+  and Linux on a fifth ARM core.
+
+### Missing and limited
+
+- **Motion sensors:** the Barkley microcontroller (gyroscope, accelerometer, compass) is not
+  modelled; SPI1 answers nothing.
+- **Hardware video decoding:** the VIP bitstream engine's behaviour is unknown, so starts complete
+  immediately and no video picture is decoded.
+- **Undumped ROMs and keys (handled via HLE / owned roots):**
+  - First Loader, the Cmep boot ROM, fuse secrets, and the DevKit CP board's boot ROM are seeded
+    rather than executed.
+  - Second Loader's QA flag token, secure NVS keys, memory card ECDSA root, and optional NPDRM RIF
+    signatures use machine-generated roots/keys instead of Sony's private keys.
+  - Syscon (Ernie) firmware key blocks are answered by HLE commands.
+  - The Marvell 88W8787 WLAN/BT mask ROM is HLE'd; Bluetooth has no radio unless `robin-bt` is
+    attached to an external H4 peer chardev.
+- **Graphics gaps:** the Vulkan SGX back end is faster than software but not yet pixel-equivalent;
+  the software renderer fails closed and logs a guest error on unsupported features. Some SGX/USSE
+  features remain unmodelled (for example 2× MSAA / sample-rate stores, DSX/DSY, and certain
+  texture, pack, and vector/FX8/SOP2 encodings).
+- **Other hardware gaps:** VFP exception banks capture registers only (no exceptions are raised);
+  MAIKA's bignum unit (`0xE0040000`) is not modelled; camera clock gating is not modelled and frames
+  come from external input; MeP caches and DSP/UCI instructions are not modelled; unmodelled blocks
+  in `0xE0000000–0xEFFFFFFF` read as 0 (`-d unimp`).
+- **Host requirements:** the guest clock follows the host's, requiring about six free cores on
+  Linux.
+
 ## What you need
 
 **Your own decrypted firmware.** This repository contains no firmware, no keys and nothing that
